@@ -8,6 +8,18 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 
 * Send `with_max_elapsed()` as the supported `timeout_seconds` server deadline. Deprecate `with_max_estimated()`, which now makes submission return `InvalidInput` before sending a request instead of silently ignoring the limit. Remove it or use a total deadline as described in the [statement protocol](scopedb-client/docs/http.md).
 
+## v0.5.2 (2026-11-24)
+
+### Bug Fixes
+
+* Update `cookie` to 0.18.3 in the workspace lockfile so source checkouts pass the dependency audit for [RUSTSEC-2026-0594](https://rustsec.org/advisories/RUSTSEC-2026-0594.html). This optional dependency is specific to the repository's development tooling.
+
+## v0.5.1 (2026-11-23)
+
+### Bug Fixes
+
+* Require `url` 2.5.9 or later in the 2.x series so that upgrading the SDK also fixes the stack overflow in `Url::origin()` on nested `blob:` URLs. See [RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html).
+
 ## v0.5.0 (2026-11-02)
 
 ### Breaking Changes
