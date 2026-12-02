@@ -80,7 +80,7 @@ Row-error lists may be empty because modern responses provide a diagnostic messa
 
 ## Recover submitted statements
 
-Every statement now carries an ID before submission. After losing a submission response or failing while waiting, use `error.statement_id()` with `client.statement_handle(id)` to inspect or resume waiting on the existing execution rather than resubmitting the SQL. `with_statement_id()` still accepts an application-owned ID.
+Every statement now carries an ID before submission. After losing a submission response or failing while waiting, use `error.statement_id()` with `client.statement_handle(id)` to inspect or resume waiting on the existing execution rather than resubmitting the SQL. `with_statement_id()` still accepts an application-owned ID. (In 0.6, the server assigns statement IDs on submission; see [Upgrade from 0.5 to 0.6][migration-0.6].)
 
 ## Inspect Catalog mutation outcomes
 
@@ -96,6 +96,7 @@ The token identifies the entire tenant catalog, including when reading or changi
 
 Use `Error::catalog_outcome()` to distinguish `CatalogMutationOutcome::Rejected` from `Unknown`. `Unknown` requires reading the resource before replaying the mutation, including when a gateway supplies a structured error code. Reads, dry runs, and local validation failures return `None`. Replace checks for the client-generated `catalog_commit_outcome_unknown` code with this typed outcome. `code()`, `details()`, and HTTP metadata retain original server diagnostics without synthesizing client-side server codes.
 
+[migration-0.6]: migration-0.6.md
 [migration-0.4]: migration-0.4.md
 [error-handling]: errors.md
 [http-ingest]: http.md#table-ingest

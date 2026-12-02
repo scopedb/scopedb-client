@@ -6,7 +6,7 @@ The official async Rust client for [ScopeDB](https://www.scopedb.io). Run ScopeQ
 
 ## Runtime support
 
-Requires Rust 1.91.0 or later and a Tokio runtime. Existing applications can follow [Upgrade from 0.4 to 0.5](scopedb-client/docs/migration-0.5.md) and [Upgrade from 0.3 to 0.4](scopedb-client/docs/migration-0.4.md).
+Requires Rust 1.91.0 or later and a Tokio runtime. Existing applications can follow [Upgrade from 0.5 to 0.6](scopedb-client/docs/migration-0.6.md), [Upgrade from 0.4 to 0.5](scopedb-client/docs/migration-0.5.md), and [Upgrade from 0.3 to 0.4](scopedb-client/docs/migration-0.4.md).
 
 ## Installation
 
@@ -44,6 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - [API reference](https://docs.rs/scopedb-client)
 - [Quickstart](scopedb-client/README.md)
 - [Error handling](scopedb-client/docs/errors.md)
+- [Upgrade from 0.5 to 0.6](scopedb-client/docs/migration-0.6.md)
 - [Upgrade from 0.4 to 0.5](scopedb-client/docs/migration-0.5.md)
 - [Upgrade from 0.3 to 0.4](scopedb-client/docs/migration-0.4.md)
 - [Examples](scopedb-client/examples/README.md)

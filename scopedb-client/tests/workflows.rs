@@ -22,8 +22,10 @@ use scopedb_client::AppendDeliveryOutcome;
 use scopedb_client::AppendFailurePolicy;
 use scopedb_client::AppendOutcome;
 use scopedb_client::AppendWriter;
+use scopedb_client::CatalogColumnIndex;
 use scopedb_client::CatalogMutationOutcome;
 use scopedb_client::CatalogOptions;
+use scopedb_client::CatalogSearchAnalyzer;
 use scopedb_client::Error;
 use scopedb_client::ErrorKind;
 use scopedb_client::ErrorOperation;
@@ -40,6 +42,8 @@ use crate::support::finished;
 use crate::support::statement;
 
 mod support;
+
+const STATEMENT_ID: &str = "019b8341-f87c-7e47-a163-cbe62220cb71";
 
 #[tokio::test]
 async fn selected_table_is_shared_by_all_write_modes() {
@@ -227,49 +231,34 @@ async fn invalid_append_successes_remain_ambiguous() {
 }
 
 #[tokio::test]
-#[allow(deprecated)]
-async fn estimated_execution_limits_fail_before_submission() {
-    let mut server =
-        Server::start(|_| async { panic!("unsupported limit must not be sent") }).await;
-    let statement = server.client().statement("SELECT 1");
-    let id = statement.statement_id();
-    let error = statement
-        .with_max_estimated(Duration::from_secs(3))
+async fn zero_execution_deadline_fails_before_submission() {
+    let mut server = Server::start(|_| async { panic!("zero deadline must not be sent") }).await;
+    let error = server
+        .client()
+        .statement("SELECT 1")
+        .with_max_elapsed(Duration::ZERO)
         .submit()
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidInput);
-    assert_eq!(error.statement_id(), Some(id));
-    assert!(
-        error
-            .to_string()
-            .contains("estimated execution limits are not supported")
-    );
+    assert_eq!(error.operation(), ErrorOperation::SubmitStatement);
+    assert_eq!(error.statement_id(), None);
     assert!(server.received().is_empty());
 }
 
 #[tokio::test]
 async fn submitted_query_returns_typed_rows() {
     let mut server = Server::start(|request| async move {
-        let body = if request.method == "POST" {
+        if request.method == "POST" {
             let body = request.json();
             assert_eq!(body["timeout_seconds"], 30.0);
             assert!(body.get("max_elapsed_seconds").is_none());
             assert!(body.get("max_estimated_seconds").is_none());
-            statement(request.json()["statement_id"].clone(), "running")
+            assert!(request.json().get("statement_id").is_none());
+            Some(Reply::json(202, statement(json!(STATEMENT_ID), "pending")))
         } else {
-            finished(json!(
-                request
-                    .target
-                    .split("/statements/")
-                    .nth(1)
-                    .unwrap()
-                    .split('?')
-                    .next()
-                    .unwrap()
-            ))
-        };
-        Some(Reply::json(200, body))
+            Some(Reply::json(200, finished(json!(STATEMENT_ID))))
+        }
     })
     .await;
     let rows = server
@@ -286,11 +275,7 @@ async fn submitted_query_returns_typed_rows() {
     let requests = server.received();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].target, "/proxy/v1/statements?format=json");
-    let id = requests[0].json()["statement_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert!(requests[1].target.contains(&id));
+    assert!(requests[1].target.contains(STATEMENT_ID));
 }
 
 #[tokio::test]
@@ -375,6 +360,7 @@ async fn statement_submission_retries_only_valid_admission_refusals() {
         ] {
             assert_eq!(error.kind(), kind, "{error}");
             assert_eq!(error.is_retryable(), retryable, "{error}");
+            assert_eq!(error.statement_id(), None);
         }
     }
 }
@@ -386,10 +372,10 @@ async fn malformed_results_fail_at_public_conversion_boundaries() {
         (json!([[]]), 1),
         (json!([["1", "extra"]]), 1),
     ] {
-        let server = Server::start(move |request| {
+        let server = Server::start(move |_| {
             let rows = rows.clone();
             async move {
-                let mut body = finished(request.json()["statement_id"].clone());
+                let mut body = finished(json!(STATEMENT_ID));
                 body["result_set"] = json!({"metadata": {"fields": [{"name": "id", "data_type": "int"}], "num_rows": num_rows}, "format": "json", "rows": rows});
                 Some(Reply::json(200, body))
             }
@@ -414,8 +400,8 @@ async fn malformed_results_fail_at_public_conversion_boundaries() {
 
 #[tokio::test]
 async fn duplicate_column_names_preserve_positional_values_but_reject_objects() {
-    let server = Server::start(|request| async move {
-        let mut body = finished(request.json()["statement_id"].clone());
+    let server = Server::start(|_| async move {
+        let mut body = finished(json!(STATEMENT_ID));
         body["result_set"] = json!({"metadata": {"fields": [{"name": "id", "data_type": "int"}, {"name": "id", "data_type": "int"}], "num_rows": 1}, "format": "json", "rows": [["1", "2"]]});
         Some(Reply::json(200, body))
     }).await;
@@ -450,8 +436,8 @@ async fn numeric_results_preserve_boundaries_and_reject_overflow() {
         ("uint", "18446744073709551616", None),
         ("float", "1e999", None),
     ] {
-        let server = Server::start(move |request| async move {
-            let mut body = finished(request.json()["statement_id"].clone());
+        let server = Server::start(move |_| async move {
+            let mut body = finished(json!(STATEMENT_ID));
             body["result_set"] = json!({"metadata": {"fields": [{"name": "value", "data_type": data_type}], "num_rows": 1}, "format": "json", "rows": [[text]]});
             Some(Reply::json(200, body))
         }).await;
@@ -478,9 +464,10 @@ async fn query_recovery_reads_the_original_execution() {
     let mut server = Server::start(move |request| {
         let reads = reads.clone();
         async move {
-            let body = if request.method == "POST" {
-                statement(request.json()["statement_id"].clone(), "running")
-            } else if reads.fetch_add(1, Ordering::SeqCst) == 0 {
+            if request.method == "POST" {
+                return Some(Reply::json(202, statement(json!(STATEMENT_ID), "running")));
+            }
+            if reads.fetch_add(1, Ordering::SeqCst) == 0 {
                 return Some(
                     Reply::json(
                         429,
@@ -488,19 +475,8 @@ async fn query_recovery_reads_the_original_execution() {
                     )
                     .header("Retry-After", "1"),
                 );
-            } else {
-                finished(json!(
-                    request
-                        .target
-                        .split("/statements/")
-                        .nth(1)
-                        .unwrap()
-                        .split('?')
-                        .next()
-                        .unwrap()
-                ))
-            };
-            Some(Reply::json(200, body))
+            }
+            Some(Reply::json(200, finished(json!(STATEMENT_ID))))
         }
     })
     .await;
@@ -513,6 +489,7 @@ async fn query_recovery_reads_the_original_execution() {
     assert!(!error.is_retryable());
     assert_eq!(error.retry_after(), Some(Duration::from_secs(1)));
     let id = error.statement_id().unwrap();
+    assert_eq!(id.to_string(), STATEMENT_ID);
     assert_eq!(
         client.statement_handle(id).wait().await.unwrap().num_rows(),
         2
@@ -535,20 +512,15 @@ async fn query_recovery_reads_the_original_execution() {
 #[tokio::test]
 async fn submitted_execution_can_be_cancelled_and_observed_again() {
     let mut server = Server::start(|request| async move {
-        let body = if request.target.contains("/cancel") {
-            let id = request
-                .target
-                .split("/statements/")
-                .nth(1)
-                .unwrap()
-                .split('/')
-                .next()
-                .unwrap();
-            statement(json!(id), "cancelled")
+        if request.target.contains("/cancel") {
+            assert!(request.target.contains(STATEMENT_ID));
+            Some(Reply::json(
+                200,
+                statement(json!(STATEMENT_ID), "cancelled"),
+            ))
         } else {
-            statement(request.json()["statement_id"].clone(), "running")
-        };
-        Some(Reply::json(200, body))
+            Some(Reply::json(202, statement(json!(STATEMENT_ID), "running")))
+        }
     })
     .await;
     let mut handle = server
@@ -573,13 +545,11 @@ async fn submitted_execution_can_be_cancelled_and_observed_again() {
 }
 
 #[tokio::test]
-async fn lost_submission_response_retains_a_recoverable_identity() {
+async fn lost_submission_response_leaves_statement_id_unset_and_non_retryable() {
     let mut server = Server::start(|_| async { None }).await;
     let client = server.client();
-    let pending = client.statement("SELECT 1");
-    let id = pending.statement_id();
-    let error = pending.submit().await.unwrap_err();
-    assert_eq!(error.statement_id(), Some(id));
+    let error = client.statement("SELECT 1").submit().await.unwrap_err();
+    assert_eq!(error.statement_id(), None);
     assert!(!error.is_retryable());
     assert!(
         std::error::Error::source(&error)
@@ -587,8 +557,80 @@ async fn lost_submission_response_retains_a_recoverable_identity() {
             .is::<scopedb_client::reqwest::Error>()
     );
     let request = server.next().await;
-    assert_eq!(request.json()["statement_id"], id.to_string());
+    assert!(request.json().get("statement_id").is_none());
     assert!(server.received().is_empty());
+}
+
+#[tokio::test]
+async fn typed_catalog_search_indexes_round_trip_and_reject_unknown_analyzers() {
+    let indexes = json!([
+        {"type": "search"},
+        {"type": "search", "analyzer": null},
+        {"type": "search", "analyzer": {}},
+        {"type": "search", "analyzer": "log"},
+        {"type": "search", "analyzer": {"patterns": ["[A-Za-z0-9_]+"]}},
+        {"type": "search", "analyzer": {"patterns": []}}
+    ]);
+    let mut server = Server::start(move |request| {
+        let indexes = indexes.clone();
+        async move {
+            let body = if request.method == "GET" {
+                json!({"name": "events", "columns": [{"name": "message", "data_type": "string", "indexes": indexes}]})
+            } else {
+                json!({"before": null, "after": request.json(), "destructive": false})
+            };
+            Some(Reply::json(200, body).header("ETag", "v1"))
+        }
+    })
+    .await;
+    let resource = server.client().table("events").catalog();
+    let definition = resource.get().await.unwrap().definition;
+    let expected = [
+        None,
+        None,
+        None,
+        None,
+        Some(vec!["[A-Za-z0-9_]+".to_string()]),
+        Some(vec![]),
+    ]
+    .map(|patterns| CatalogColumnIndex {
+        index_type: "search".to_string(),
+        analyzer: patterns.map(|patterns| CatalogSearchAnalyzer { patterns }),
+    });
+    assert_eq!(definition.columns[0].indexes, expected);
+    resource
+        .apply(&definition, CatalogOptions::default())
+        .await
+        .unwrap();
+    let requests = server.received();
+    assert_eq!(requests[1].method, "PUT");
+    assert_eq!(
+        requests[1].json()["columns"][0]["indexes"],
+        json!([
+            {"type": "search"}, {"type": "search"}, {"type": "search"}, {"type": "search"},
+            {"type": "search", "analyzer": {"patterns": ["[A-Za-z0-9_]+"]}},
+            {"type": "search", "analyzer": {"patterns": []}}
+        ])
+    );
+
+    for analyzer in [json!("custom"), json!({"patterns": [], "extra": true})] {
+        let server = Server::start(move |_| {
+            let body = json!({
+                "name": "events",
+                "columns": [{"name": "message", "data_type": "string", "indexes": [{"type": "search", "analyzer": analyzer}]}]
+            });
+            async move { Some(Reply::json(200, body).header("ETag", "v1")) }
+        })
+        .await;
+        let error = server
+            .client()
+            .table("events")
+            .catalog()
+            .get()
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidResponse);
+    }
 }
 
 #[tokio::test]
