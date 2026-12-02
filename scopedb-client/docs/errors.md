@@ -65,7 +65,7 @@ The ingest API reports failures for the entire batch, without per-row results. H
 
 `Table::append` makes one attempt. Finite writers and append streams automatically retry validated HTTP 429 admission refusals within their retry budget. Other 4xx responses require caller handling. Ambiguous outcomes require application reconciliation before replay; `.retry_ambiguous(true)` explicitly accepts the risk of duplicate rows when retrying transient ambiguous failures. Client-side append timeouts are never retried automatically.
 
-After losing a submission response or a later status-read response, use the ID from `error.statement_id()` with `Client::statement_handle()` to inspect the existing execution. Transient polling errors from `StatementHandle::refresh()` or `StatementHandle::wait()` can be retried on the same handle.
+After a status-read failure following submission, use the ID from `error.statement_id()` with `Client::statement_handle()` to inspect the existing execution. Failed submissions before a server snapshot is received leave `error.statement_id()` as `None`; reconcile possible side effects before replaying a mutating statement unless `error.is_retryable()` is `true`. Transient polling errors from `StatementHandle::refresh()` or `StatementHandle::wait()` can be retried on the same handle.
 
 `retries()` reports how many retry attempts a failed append request made, and `retry_exhausted()` indicates whether a retryable failure reached the configured retry limit. `AppendRequestResult::retries()` and `AppendDeliveryReport::retries` record retry counts for finite writes and stream intervals.
 

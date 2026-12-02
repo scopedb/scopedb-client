@@ -359,11 +359,11 @@ impl Error {
         }
     }
 
-    /// Returns the statement ID associated with a failed statement operation.
+    /// Returns the server-assigned statement ID for failures after submission.
     ///
-    /// Pass this ID to [`Client::statement_handle`](crate::Client::statement_handle) to inspect or
-    /// wait on the execution after a lost submission response or post-submission
-    /// read failure.
+    /// Pass the ID to [`Client::statement_handle`](crate::Client::statement_handle) to inspect or
+    /// wait on the execution. Failed submissions return `None`. Reconcile possible effects before
+    /// replaying a write unless [`is_retryable`](Self::is_retryable) returns `true`.
     pub fn statement_id(&self) -> Option<Uuid> {
         match self.failure.as_deref() {
             Some(FailureDetails::Statement { id, .. }) => *id,

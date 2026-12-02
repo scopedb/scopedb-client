@@ -20,7 +20,7 @@ PUT replaces the selected subtree, including all its children. Omitted collectio
 
 `CatalogOptions` maps `dry_run` and `allow_destructive` to query parameters. A dry run validates and rolls back the changes; its version identifies the base catalog state. A committed mutation returns the resulting version, which stays the same when no catalog changes occur. The server checks `expected_version` atomically with the mutation. A stale condition returns HTTP 412 with code `precondition_failed`, exposed as `ErrorKind::Conflict`; read the resource again and revise the change. Omitting `expected_version` applies the change without a version condition. Potentially destructive changes require explicit authorization.
 
-Definitions include databases, schemas, tables, views, comments, computed-column `expression`, explicit column `indexes`, partitioning, clustering, `distinct`, and `retention_days`. Storage is accepted on creation and omitted from exports. Typed definitions reject unknown fields at every modeled level. `raw()` reads and applies `serde_json::Value` to retain unknown fields and arbitrary-precision JSON numbers.
+Definitions include databases, schemas, tables, views, comments, computed-column `expression`, explicit column `indexes` (including `search` indexes with optional `CatalogSearchAnalyzer` `patterns`), partitioning, clustering, `distinct`, and `retention_days`. Storage is accepted on creation and omitted from exports. Typed definitions reject unknown fields at every modeled level. `raw()` reads and applies `serde_json::Value` to retain unknown fields and arbitrary-precision JSON numbers.
 
 Mutations use the client's `write_timeout` and never retry automatically. `Error::catalog_outcome()` distinguishes a known `CatalogMutationOutcome::Rejected` from `Unknown`, which requires reading the current definition before replaying. Transport interruptions, malformed responses, and gateway or timeout responses leave the outcome unknown, even when an intermediary supplies an error code. Original server codes and diagnostics remain available; client-side uncertainty does not synthesize a server code. Reads, dry runs, and local validation failures have no mutation outcome.
 
@@ -86,13 +86,12 @@ A submission request is:
 ```json
 {
   "statement": "SELECT 1",
-  "statement_id": "019a3998-0000-7000-8000-000000000000",
   "timeout_seconds": 30,
   "format": "json"
 }
 ```
 
-The HTTP API accepts a `statement_id`; the SDK always supplies one, allocating a UUIDv7 unless `with_statement_id()` overrides it. Submission and execution errors retain this identifier through `Error::statement_id()` so callers can inspect or resume waiting on the execution with `Client::statement_handle()`. `with_max_elapsed(Duration)` sets the positive `timeout_seconds` deadline covering queueing, preparation, and execution; omitted values use server defaults. Estimated execution limits are unsupported: deprecated `with_max_estimated(Duration)` causes submission to return `InvalidInput` before sending a request. Remove that call, or use `with_max_elapsed(Duration)` if a total deadline is intended.
+The server assigns `statement_id` when accepting a submission and returns HTTP 202 for `pending` or `running` executions and HTTP 200 for terminal executions. `StatementHandle::statement_id()` and post-submission failures expose that server-assigned identifier through `Error::statement_id()` so callers can inspect or resume waiting on the execution with `Client::statement_handle()`. Failed submissions before a snapshot is received leave `Error::statement_id()` as `None`; only validated HTTP 429 admission refusals are classified as retryable, while 5xx, timeouts, and interrupted responses leave acceptance uncertain. `with_max_elapsed(Duration)` sets the positive `timeout_seconds` deadline covering queueing, preparation, and execution; omitted values use server defaults.
 
 All three endpoints return the same status family: `pending`, `running`, `finished`, `failed`, or `cancelled`. Each includes `statement_id`, `created_at`, and `progress` with `compute_seconds`. Finished responses contain `result_set`; failed responses contain `error: { code, message, details? }`.
 
@@ -104,9 +103,10 @@ The JSON result format encodes cells as strings or null, with field metadata pro
 
 All asynchronous SDK operations return the concrete `Error` type. Its `kind()` classifies the failure and `operation()` identifies the public operation. HTTP errors use `{ "error": { "code": "...", "message": "...", "details": ... } }`, with optional `details`. `Error::code()` and `details()` preserve server codes and structured details, while `http_status()`, `request_id()`, and `retry_after()` expose transport diagnostics. Failed statements additionally expose `statement_details()`; append failures expose `append_details()`.
 
-After append retries, raw server details and HTTP diagnostics describe the last failed attempt, while `append_details().status` retains `AppendOutcome::Ambiguous` if any attempt had an ambiguous outcome. See the [error-handling guide][error-handling] for partial-progress accessors, `is_retryable()`, and the diagnostic source chain, and [Upgrade from 0.4 to 0.5][migration-0.5] or [Upgrade from 0.3 to 0.4][migration-0.4] for version upgrades.
+After append retries, raw server details and HTTP diagnostics describe the last failed attempt, while `append_details().status` retains `AppendOutcome::Ambiguous` if any attempt had an ambiguous outcome. See the [error-handling guide][error-handling] for partial-progress accessors, `is_retryable()`, and the diagnostic source chain, and [Upgrade from 0.5 to 0.6][migration-0.6], [Upgrade from 0.4 to 0.5][migration-0.5], or [Upgrade from 0.3 to 0.4][migration-0.4] for version upgrades.
 
 [write-rows]: ../README.md#write-rows
 [error-handling]: errors.md
+[migration-0.6]: migration-0.6.md
 [migration-0.5]: migration-0.5.md
 [migration-0.4]: migration-0.4.md

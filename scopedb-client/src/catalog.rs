@@ -18,6 +18,7 @@ use fastrace_reqwest::traceparent_headers;
 use reqwest::Method;
 use reqwest::StatusCode;
 use serde::Deserialize;
+use serde::Deserializer;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -103,14 +104,48 @@ pub struct CatalogColumn {
     pub indexes: Vec<CatalogColumnIndex>,
 }
 
-/// Secondary column index definition (such as `index_type: "search"` with `analyzer: Some("log")`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Secondary column index definition (such as `index_type: "search"`).
+///
+/// Omit `analyzer` to use the server's default tokenization patterns, or set
+/// [`CatalogSearchAnalyzer`] to configure custom regular-expression patterns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogColumnIndex {
     #[serde(rename = "type")]
     pub index_type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub analyzer: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_search_analyzer",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub analyzer: Option<CatalogSearchAnalyzer>,
+}
+
+/// Custom regular-expression tokenization patterns for a `"search"` [`CatalogColumnIndex`].
+///
+/// Omit [`CatalogColumnIndex::analyzer`] to use the server's default patterns. An explicit
+/// empty `patterns` list disables token extraction.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogSearchAnalyzer {
+    pub patterns: Vec<String>,
+}
+
+fn deserialize_search_analyzer<'de, D>(
+    deserializer: D,
+) -> Result<Option<CatalogSearchAnalyzer>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(name) if name == "log" => Ok(None),
+        serde_json::Value::Object(fields) if fields.is_empty() => Ok(None),
+        value @ serde_json::Value::Object(_) => serde_json::from_value(value)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+        _ => Err(serde::de::Error::custom("invalid search analyzer")),
+    }
 }
 
 /// Table deduplication key (`on`) and ordering (`by`) configuration.

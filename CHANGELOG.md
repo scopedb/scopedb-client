@@ -4,9 +4,14 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 
 ## Unreleased
 
+### Breaking Changes
+
+* Remove `Statement::statement_id()`, `Statement::with_statement_id()`, and `Statement::with_max_estimated()`. The server assigns statement IDs on submission, so failed submissions leave `Error::statement_id()` as `None`; post-submission errors and `StatementHandle::statement_id()` retain the server-assigned ID. Replace estimated limits with `with_max_elapsed(Duration)` only when a total deadline is intended. See [Upgrade from 0.5 to 0.6](scopedb-client/docs/migration-0.6.md).
+* Change `CatalogColumnIndex::analyzer` from `Option<String>` to `Option<CatalogSearchAnalyzer>`. Leave `analyzer` as `None` for the default search tokenization patterns, or set `CatalogSearchAnalyzer { patterns }` for custom regular-expression patterns. See [Upgrade from 0.5 to 0.6](scopedb-client/docs/migration-0.6.md#update-catalog-search-index-analyzers).
+
 ### Bug Fixes
 
-* Send `with_max_elapsed()` as the supported `timeout_seconds` server deadline and pass `format=json` in the submission query string. Deprecate `with_max_estimated()`, which now makes submission return `InvalidInput` before sending a request instead of silently ignoring the limit. Remove it or use a total deadline as described in the [statement protocol](scopedb-client/docs/http.md).
+* Send `with_max_elapsed()` as the supported `timeout_seconds` server deadline and pass `format=json` in the statement submission query string.
 * Limit retryable statement submissions to validated HTTP 429 admission refusals, rejecting uncoded proxy responses and inconsistent modern error envelopes across HTTP endpoints.
 
 ## v0.5.2 (2026-11-24)

@@ -85,7 +85,7 @@ Typed definitions reject unsupported fields. Use `raw().get()` to keep them as J
 | `handle.fetch().await`                         | `handle.wait().await`                 |
 | Handle progress/result accessors               | Inspect `snapshot()` or call `wait()` |
 
-Use `std::time::Duration` in place of `jiff::SignedDuration`. `with_max_elapsed` takes a positive duration and sends the server's `timeout_seconds` deadline, including queueing time. Estimated limits are no longer supported: remove `with_max_estimated` calls, which now cause submission to return `InvalidInput` before sending a request. Use a total deadline only if that matches the intended limit. Omitted limits use service defaults.
+Use `std::time::Duration` in place of `jiff::SignedDuration`. `with_max_elapsed` takes a positive duration and sends the server's `timeout_seconds` deadline, including queueing time. Estimated limits are no longer supported (`with_max_estimated` is removed in 0.6). Use a total deadline only if that matches the intended limit. Omitted limits use service defaults.
 
 ```rust,no_run
 use std::time::Duration;
