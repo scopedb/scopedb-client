@@ -423,7 +423,8 @@ impl<T> CatalogResource<T> {
             return Err(if writing {
                 // A coded client rejection establishes failure. A gateway or
                 // timeout response can follow a commit, even when it has a code.
-                let outcome = if status.is_client_error()
+                let outcome = if error.kind() != ErrorKind::InvalidResponse
+                    && status.is_client_error()
                     && status != StatusCode::REQUEST_TIMEOUT
                     && error.code().is_some()
                 {

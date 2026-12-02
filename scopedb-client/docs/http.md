@@ -76,7 +76,7 @@ NDJSON input is limited to signed 64-bit integers, even for `uint` columns and n
 ## Statements
 
 ```text
-POST /v1/statements
+POST /v1/statements?format=json
 GET  /v1/statements/{statement_id}?format=json
 POST /v1/statements/{statement_id}/cancel?format=json
 ```

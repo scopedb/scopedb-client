@@ -285,11 +285,98 @@ async fn submitted_query_returns_typed_rows() {
     assert_eq!(rows[1]["label"], Value::Null);
     let requests = server.received();
     assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].target, "/proxy/v1/statements?format=json");
     let id = requests[0].json()["statement_id"]
         .as_str()
         .unwrap()
         .to_string();
     assert!(requests[1].target.contains(&id));
+}
+
+#[tokio::test]
+async fn statement_submission_retries_only_valid_admission_refusals() {
+    for (status, body, kind, retryable) in [
+        (
+            429,
+            json!({"error": {"code": "too_many_requests", "message": "busy"}}),
+            ErrorKind::RateLimited,
+            true,
+        ),
+        (
+            429,
+            json!({"error": {"code": "future_refusal", "message": "busy"}}),
+            ErrorKind::RateLimited,
+            true,
+        ),
+        (
+            429,
+            json!({"code": "too_many_requests", "message": "busy", "retryable": false}),
+            ErrorKind::RateLimited,
+            false,
+        ),
+        (
+            429,
+            json!({"code": "", "message": "busy"}),
+            ErrorKind::RateLimited,
+            false,
+        ),
+        (
+            429,
+            json!({"error": {"message": "missing code"}}),
+            ErrorKind::InvalidResponse,
+            false,
+        ),
+        (
+            429,
+            json!({"error": {"code": "internal_server_error", "message": "inconsistent"}}),
+            ErrorKind::InvalidResponse,
+            false,
+        ),
+        (
+            429,
+            json!({"detail": "proxy rate limit"}),
+            ErrorKind::RateLimited,
+            false,
+        ),
+        (
+            503,
+            json!({"error": {"code": "service_unavailable", "message": "draining"}}),
+            ErrorKind::Unavailable,
+            false,
+        ),
+        (
+            503,
+            json!({"code": "unavailable", "message": "draining", "retryable": true}),
+            ErrorKind::Unavailable,
+            false,
+        ),
+        (
+            400,
+            json!({"error": {"code": "bad_request", "message": "bad sql", "retryable": true}}),
+            ErrorKind::InvalidInput,
+            false,
+        ),
+        (
+            408,
+            json!({"error": {"code": "request_timeout", "message": "slow body"}}),
+            ErrorKind::Timeout,
+            false,
+        ),
+    ] {
+        let server = Server::start(move |_| {
+            let body = body.clone();
+            async move { Some(Reply::json(status, body)) }
+        })
+        .await;
+        let client = server.client();
+        for error in [
+            client.statement("SELECT 1").submit().await.unwrap_err(),
+            client.query("SELECT 1").await.unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), kind, "{error}");
+            assert_eq!(error.is_retryable(), retryable, "{error}");
+        }
+    }
 }
 
 #[tokio::test]
