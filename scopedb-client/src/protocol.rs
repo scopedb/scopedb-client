@@ -238,15 +238,24 @@ pub fn decode_http_error(
     payload: &[u8],
     operation: ErrorOperation,
 ) -> Error {
-    let parsed = parse_error_payload(payload).unwrap_or_else(|| ParsedErrorPayload {
-        code: None,
-        details: None,
-        message: String::from_utf8_lossy(payload).into_owned(),
-        request_id: None,
-        retryable: None,
-    });
+    let parsed = parse_error_payload(payload).unwrap_or_default();
+    let valid = (status.is_client_error() || status.is_server_error())
+        && (!parsed.modern
+            || (parsed.message.is_some()
+                && parsed
+                    .code
+                    .as_deref()
+                    .is_some_and(|code| valid_http_error_code(code, status))));
+    let kind = if valid {
+        ErrorKind::from_http(status)
+    } else {
+        ErrorKind::InvalidResponse
+    };
+    let message = parsed
+        .message
+        .unwrap_or_else(|| String::from_utf8_lossy(payload).into_owned());
     let mut error = apply_response_metadata(
-        Error::new(ErrorKind::from_http(status), operation, parsed.message)
+        Error::new(kind, operation, message)
             .set_server_retryable(parsed.retryable)
             .set_api_error(parsed.code, parsed.details),
         status,
@@ -255,56 +264,51 @@ pub fn decode_http_error(
     if let Some(request_id) = parsed.request_id {
         error = error.set_request_id(request_id);
     }
-    let retryable = parsed.retryable.unwrap_or_else(|| {
-        matches!(
-            status,
-            StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
-        ) || status.is_server_error()
-    });
+    if !valid {
+        error = error.with_context("response", "inconsistent HTTP status and error code");
+    }
+    let retryable = valid
+        && parsed.retryable.unwrap_or_else(|| {
+            matches!(
+                status,
+                StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+            ) || status.is_server_error()
+        });
     error.with_transient_failure(retryable)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct ParsedErrorPayload {
+    modern: bool,
     code: Option<String>,
     details: Option<serde_json::Value>,
-    message: String,
+    message: Option<String>,
     request_id: Option<String>,
     retryable: Option<bool>,
 }
 
 fn parse_error_payload(payload: &[u8]) -> Option<ParsedErrorPayload> {
-    let payload = serde_json::from_slice::<serde_json::Value>(payload).ok()?;
-    let object = payload.as_object()?;
-    if let Some(message) = object.get("message").and_then(serde_json::Value::as_str) {
-        return Some(ParsedErrorPayload {
-            code: object
-                .get("code")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string),
-            details: object.get("details").cloned(),
-            message: message.to_string(),
-            request_id: object
-                .get("request_id")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string),
-            retryable: object.get("retryable").and_then(serde_json::Value::as_bool),
-        });
+    let envelope = serde_json::from_slice::<serde_json::Value>(payload).ok()?;
+    let nested = envelope.get("error");
+    let body = nested.unwrap_or(&envelope);
+    let message = body.get("message").and_then(serde_json::Value::as_str);
+    if nested.is_none() && message.is_none() {
+        return None;
     }
-
-    let nested = object.get("error")?.as_object()?;
     Some(ParsedErrorPayload {
-        code: nested
+        modern: nested.is_some(),
+        code: body
             .get("code")
             .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
             .map(str::to_string),
-        details: nested.get("details").cloned(),
-        message: nested.get("message")?.as_str()?.to_string(),
-        request_id: object
+        details: body.get("details").cloned(),
+        message: message.map(str::to_string),
+        request_id: envelope
             .get("request_id")
             .and_then(serde_json::Value::as_str)
             .map(str::to_string),
-        retryable: nested.get("retryable").and_then(serde_json::Value::as_bool),
+        retryable: body.get("retryable").and_then(serde_json::Value::as_bool),
     })
 }
 
@@ -341,9 +345,7 @@ pub struct StatementRequest {
     pub statement_id: Uuid,
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_elapsed_seconds: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_estimated_seconds: Option<f64>,
+    pub timeout_seconds: Option<f64>,
     pub format: &'static str,
 }
 

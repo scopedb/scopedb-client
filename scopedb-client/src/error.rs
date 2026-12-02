@@ -461,9 +461,9 @@ impl Error {
                 })
             );
             return !submitted
-                && self.http_status().is_some_and(|status| {
-                    status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT
-                });
+                && self.kind != ErrorKind::InvalidResponse
+                && self.http_status() == Some(StatusCode::TOO_MANY_REQUESTS)
+                && self.code().is_some();
         }
         true
     }

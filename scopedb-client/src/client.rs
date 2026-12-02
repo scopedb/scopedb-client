@@ -386,6 +386,7 @@ impl Client {
         let url = self.make_url("v1/statements")?;
         let response = self
             .post_json(url, &request)?
+            .query(&[("format", request.format)])
             .headers(traceparent_headers())
             .send()
             .await
