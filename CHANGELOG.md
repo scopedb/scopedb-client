@@ -4,6 +4,8 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 
 ## Unreleased
 
+## v0.6.0 (2026-12-02)
+
 ### Breaking Changes
 
 * Remove `Statement::statement_id()`, `Statement::with_statement_id()`, and `Statement::with_max_estimated()`. The server assigns statement IDs on submission, so failed submissions leave `Error::statement_id()` as `None`; post-submission errors and `StatementHandle::statement_id()` retain the server-assigned ID. Replace estimated limits with `with_max_elapsed(Duration)` only when a total deadline is intended. See [Upgrade from 0.5 to 0.6](scopedb-client/docs/migration-0.6.md).
