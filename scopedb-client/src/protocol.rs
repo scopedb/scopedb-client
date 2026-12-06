@@ -193,10 +193,167 @@ fn valid_http_error_code(code: &str, status: StatusCode) -> bool {
     status.as_u16() == expected
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ResultSetChunk {
+    pub num_rows: usize,
+    #[expect(dead_code, reason = "required by the chunk manifest wire format")]
+    pub uncompressed_bytes: u64,
+}
+
+#[derive(Debug)]
+pub struct PendingChunkedFinished {
+    pub statement_id: Uuid,
+    pub created_at: jiff::Timestamp,
+    pub progress: StatementEstimatedProgress,
+    pub metadata: ResultSetMetadata,
+    pub chunks: Vec<ResultSetChunk>,
+}
+
+pub enum DecodedStatementResponse {
+    Status(StatementStatus),
+    PendingChunked(PendingChunkedFinished),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum WireStatementStatus {
+    Pending(StatementStatusPending),
+    Running(StatementStatusRunning),
+    Failed(StatementStatusFailed),
+    Cancelled(StatementStatusCancelled),
+    Finished {
+        statement_id: Uuid,
+        created_at: jiff::Timestamp,
+        progress: StatementEstimatedProgress,
+        result_set: WireResultSet,
+    },
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Delivery {
+    #[default]
+    Inline,
+    Chunked,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "format", rename_all = "snake_case")]
+enum WireResultSet {
+    Json {
+        metadata: ResultSetMetadata,
+        #[serde(default)]
+        delivery: Delivery,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        rows: Option<Vec<Vec<Option<String>>>>,
+        #[serde(default, deserialize_with = "deserialize_present")]
+        chunks: Option<Vec<ResultSetChunk>>,
+    },
+}
+
+// A missing field is allowed, but an explicit null is not a row or chunk list.
+fn deserialize_present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 pub async fn decode_statement_response(
     r: reqwest::Response,
     operation: ErrorOperation,
-) -> Result<StatementStatus, Error> {
+) -> Result<DecodedStatementResponse, Error> {
+    let (response, code, headers) = decode_statement_body(r, operation).await?;
+    let invalid = |message| {
+        apply_response_metadata(
+            Error::new(ErrorKind::InvalidResponse, operation, message),
+            code,
+            &headers,
+        )
+    };
+    let status = match response {
+        WireStatementStatus::Pending(s) => StatementStatus::Pending(s),
+        WireStatementStatus::Running(s) => StatementStatus::Running(s),
+        WireStatementStatus::Failed(s) => StatementStatus::Failed(s),
+        WireStatementStatus::Cancelled(s) => StatementStatus::Cancelled(s),
+        WireStatementStatus::Finished {
+            statement_id,
+            created_at,
+            progress,
+            result_set:
+                WireResultSet::Json {
+                    metadata,
+                    delivery,
+                    rows,
+                    chunks,
+                },
+        } => match (delivery, rows, chunks) {
+            (Delivery::Inline, Some(rows), None) => {
+                StatementStatus::Finished(StatementStatusFinished::from_parts(
+                    statement_id,
+                    created_at,
+                    progress,
+                    StatementResultSet {
+                        metadata,
+                        data: ResultSetData::Json { rows },
+                    },
+                ))
+            }
+            (Delivery::Chunked, None, Some(chunks)) => {
+                let total = chunks
+                    .iter()
+                    .try_fold(0usize, |total, chunk| total.checked_add(chunk.num_rows));
+                if total != Some(metadata.num_rows) {
+                    return Err(invalid("chunk row counts do not match result set metadata"));
+                }
+                return Ok(DecodedStatementResponse::PendingChunked(
+                    PendingChunkedFinished {
+                        statement_id,
+                        created_at,
+                        progress,
+                        metadata,
+                        chunks,
+                    },
+                ));
+            }
+            _ => return Err(invalid("result set rows and chunks do not match delivery")),
+        },
+    };
+    Ok(DecodedStatementResponse::Status(status))
+}
+
+pub async fn decode_statement_chunk_response(
+    r: reqwest::Response,
+    chunk_index: usize,
+    expected_rows: usize,
+    expected_cols: usize,
+) -> Result<Vec<Vec<Option<String>>>, Error> {
+    #[derive(Deserialize)]
+    struct ChunkBody {
+        rows: Vec<Vec<Option<String>>>,
+    }
+
+    let operation = ErrorOperation::RefreshStatement;
+    let (ChunkBody { rows }, code, headers) = decode_statement_body(r, operation).await?;
+    if rows.len() != expected_rows || rows.iter().any(|row| row.len() != expected_cols) {
+        return Err(apply_response_metadata(
+            Error::new(
+                ErrorKind::InvalidResponse,
+                operation,
+                format!(
+                    "chunk {chunk_index} must contain {expected_rows} rows of {expected_cols} columns"
+                ),
+            ),
+            code,
+            &headers,
+        ));
+    }
+    Ok(rows)
+}
+
+async fn decode_statement_body<T: serde::de::DeserializeOwned>(
+    r: reqwest::Response,
+    operation: ErrorOperation,
+) -> Result<(T, StatusCode, HeaderMap), Error> {
     let code = r.status();
     let headers = r.headers().clone();
     let payload = r.bytes().await.map_err(|err| {
@@ -226,7 +383,7 @@ pub async fn decode_statement_response(
                 &headers,
             )
         })?;
-        return Ok(result);
+        return Ok((result, code, headers));
     }
 
     Err(decode_http_error(code, &headers, &payload, operation))
@@ -471,6 +628,20 @@ impl StatementStatusFinished {
     /// Returns the decoded [`ResultSet`].
     pub fn result_set(&self) -> ResultSet {
         ResultSet::from_statement_result_set(self.result_set.clone())
+    }
+
+    pub(crate) fn from_parts(
+        statement_id: Uuid,
+        created_at: jiff::Timestamp,
+        progress: StatementEstimatedProgress,
+        result_set: StatementResultSet,
+    ) -> Self {
+        Self {
+            statement_id,
+            created_at,
+            progress,
+            result_set,
+        }
     }
 }
 

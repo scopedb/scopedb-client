@@ -25,6 +25,8 @@ use crate::ResultSet;
 use crate::StatementCancelResult;
 use crate::StatementCancelStatus;
 use crate::StatementStatus;
+use crate::protocol::DecodedStatementResponse;
+use crate::protocol::PendingChunkedFinished;
 use crate::protocol::StatementRequest;
 
 /// A ScopeQL statement builder.
@@ -45,9 +47,10 @@ impl Statement {
         self
     }
 
-    /// Submits the statement and returns a [`StatementHandle`] with the initial status snapshot.
+    /// Submits the statement and returns a [`StatementHandle`] for the server-assigned ID.
     ///
-    /// The server assigns the statement ID and returns it in the initial snapshot. If submission
+    /// For an immediate chunked result, [`StatementHandle::snapshot`] returns `None` until
+    /// [`StatementHandle::refresh`] or [`StatementHandle::wait`] fetches the chunks. If submission
     /// fails, [`Error::statement_id`] returns `None`. Reconcile possible effects before replaying
     /// a write unless [`Error::is_retryable`] returns `true`.
     pub async fn submit(self) -> Result<StatementHandle, Error> {
@@ -64,7 +67,7 @@ impl Statement {
             max_elapsed,
         } = self;
 
-        let snapshot = client
+        let response = client
             .submit_statement(StatementRequest {
                 statement,
                 timeout_seconds: max_elapsed.map(|v| v.as_secs_f64()),
@@ -72,10 +75,19 @@ impl Statement {
             })
             .await?;
 
+        let (statement_id, snapshot, pending_chunked) = match response {
+            DecodedStatementResponse::Status(snapshot) => {
+                (snapshot.statement_id(), Some(snapshot), None)
+            }
+            DecodedStatementResponse::PendingChunked(manifest) => {
+                (manifest.statement_id, None, Some(manifest))
+            }
+        };
         Ok(StatementHandle {
             client,
-            statement_id: snapshot.statement_id(),
-            snapshot: Some(snapshot),
+            statement_id,
+            snapshot,
+            pending_chunked,
             cancel_result: None,
         })
     }
@@ -129,6 +141,7 @@ pub struct StatementHandle {
     client: Client,
     statement_id: Uuid,
     snapshot: Option<StatementStatus>,
+    pending_chunked: Option<PendingChunkedFinished>,
     cancel_result: Option<StatementCancelResult>,
 }
 
@@ -139,7 +152,8 @@ impl StatementHandle {
     }
 
     /// Returns the most recently observed [`StatementStatus`], if any, without
-    /// making a network request.
+    /// making a network request. An immediate chunked result has no snapshot until
+    /// [`refresh`](Self::refresh) or [`wait`](Self::wait) fetches all chunks.
     pub fn snapshot(&self) -> Option<&StatementStatus> {
         self.snapshot.as_ref()
     }
@@ -159,12 +173,14 @@ impl StatementHandle {
                 .expect("terminal snapshot is present"));
         }
 
-        let status = self
-            .client
-            .fetch_statement(self.statement_id)
-            .await
-            .map_err(|error| error.set_statement_id(self.statement_id))?;
+        let status = if let Some(manifest) = self.pending_chunked.as_ref() {
+            self.client.hydrate_chunked_statement(manifest).await
+        } else {
+            self.client.fetch_statement(self.statement_id).await
+        }
+        .map_err(|error| error.set_statement_id(self.statement_id))?;
         if status.is_terminated() {
+            self.pending_chunked = None;
             self.cancel_result = None;
         }
         self.snapshot = Some(status);
@@ -254,6 +270,12 @@ impl StatementHandle {
                 status,
             });
         }
+        if self.pending_chunked.is_some() {
+            return Ok(StatementCancelResult {
+                statement_id: self.statement_id,
+                status: StatementCancelStatus::Finished,
+            });
+        }
         if let Some(result) = &self.cancel_result {
             return Ok(result.clone());
         }
@@ -275,6 +297,7 @@ impl StatementHandle {
             client,
             statement_id,
             snapshot: None,
+            pending_chunked: None,
             cancel_result: None,
         }
     }

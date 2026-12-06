@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
@@ -366,6 +367,288 @@ async fn statement_submission_retries_only_valid_admission_refusals() {
             assert_eq!(error.kind(), kind, "{error}");
             assert_eq!(error.is_retryable(), retryable, "{error}");
             assert_eq!(error.statement_id(), None);
+        }
+    }
+}
+
+fn chunked_result(chunks: &[usize], num_rows: usize) -> serde_json::Value {
+    let mut body = statement(json!(STATEMENT_ID), "finished");
+    let chunks: Vec<_> = chunks
+        .iter()
+        .map(|n| json!({"num_rows": n, "uncompressed_bytes": 32}))
+        .collect();
+    body["result_set"] = json!({
+        "delivery": "chunked", "format": "json", "chunks": chunks,
+        "metadata": {"fields": [{"name": "label", "data_type": "string"}], "num_rows": num_rows},
+    });
+    body
+}
+
+async fn statement_replies(replies: Vec<Reply>) -> Server {
+    let replies = Mutex::new(replies.into_iter());
+    Server::start(move |_| {
+        let reply = replies.lock().unwrap().next();
+        async move { reply }
+    })
+    .await
+}
+
+fn assert_statement_requests(server: &mut Server, expected: &[(&str, &str)]) {
+    let requests = server.received();
+    assert_eq!(requests.len(), expected.len());
+    for (request, (method, suffix)) in requests.iter().zip(expected) {
+        let target = if *method == "POST" {
+            "/proxy/v1/statements".to_owned()
+        } else {
+            format!("/proxy/v1/statements/{STATEMENT_ID}{suffix}")
+        };
+        assert_eq!(request.method, *method);
+        assert_eq!(request.target, target);
+    }
+}
+
+#[tokio::test]
+async fn statement_inline_delivery_decodes_on_submit_and_poll() {
+    for explicit in [false, true] {
+        for immediate in [false, true] {
+            let mut body = finished(json!(STATEMENT_ID));
+            if explicit {
+                body["result_set"]["delivery"] = json!("inline");
+            }
+            let mut replies = Vec::new();
+            if !immediate {
+                replies.push(Reply::json(202, statement(json!(STATEMENT_ID), "pending")));
+            }
+            replies.push(Reply::json(200, body));
+            let mut server = statement_replies(replies).await;
+            let mut handle = server
+                .client()
+                .statement("SELECT id, label FROM events")
+                .submit()
+                .await
+                .unwrap();
+            assert_eq!(handle.snapshot().unwrap().is_finished(), immediate);
+            assert_statement_requests(&mut server, &[("POST", "")]);
+            let result = handle.wait().await.unwrap();
+            assert_eq!(
+                result.to_values().unwrap(),
+                vec![
+                    vec![
+                        Value::UInt(9_007_199_254_740_993),
+                        Value::String("first".into())
+                    ],
+                    vec![Value::UInt(2), Value::Null],
+                ]
+            );
+            assert_statement_requests(&mut server, if immediate { &[] } else { &[("GET", "")] });
+        }
+    }
+}
+
+#[tokio::test]
+async fn statement_chunked_delivery_fetches_in_order_and_caches_complete_results() {
+    for immediate in [false, true] {
+        for empty in [false, true] {
+            let mut replies = Vec::new();
+            if !immediate {
+                replies.push(Reply::json(202, statement(json!(STATEMENT_ID), "running")));
+            }
+            if empty {
+                replies.push(Reply::json(200, chunked_result(&[], 0)));
+            } else {
+                replies.push(Reply::json(200, chunked_result(&[2, 1], 3)));
+                replies.push(Reply::json(200, json!({"rows": [["first"], [null]]})));
+                replies.push(Reply::json(200, json!({"rows": [["last"]]})));
+            }
+            let mut server = statement_replies(replies).await;
+            let mut handle = server
+                .client()
+                .statement("SELECT label FROM events")
+                .submit()
+                .await
+                .unwrap();
+            assert_statement_requests(&mut server, &[("POST", "")]);
+            let mut expected_requests = Vec::new();
+            if immediate {
+                assert!(handle.snapshot().is_none());
+                let cancelled = handle.cancel().await.unwrap();
+                assert_eq!(cancelled.statement_id, handle.statement_id());
+                assert_eq!(cancelled.status, StatementCancelStatus::Finished);
+                assert_statement_requests(&mut server, &[]);
+            } else {
+                expected_requests.push(("GET", ""));
+            }
+            if !empty {
+                expected_requests.extend([("GET", "/chunks/0"), ("GET", "/chunks/1")]);
+            }
+            assert!(handle.refresh().await.unwrap().is_finished());
+            assert_statement_requests(&mut server, &expected_requests);
+            assert!(handle.snapshot().unwrap().is_finished());
+            let rows = handle.wait().await.unwrap().into_values().unwrap();
+            if empty {
+                assert!(rows.is_empty());
+            } else {
+                assert_eq!(
+                    rows,
+                    vec![
+                        vec![Value::String("first".into())],
+                        vec![Value::Null],
+                        vec![Value::String("last".into())]
+                    ]
+                );
+            }
+            assert_statement_requests(&mut server, &[]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn statement_delivery_rejects_invalid_manifests() {
+    for (delivery, format, rows, chunks, num_rows) in [
+        ("chunked", "json", None, Some(vec![1]), 2),
+        ("chunked", "json", None, Some(vec![usize::MAX, 1]), 0),
+        ("chunked", "json", Some(json!([])), Some(vec![]), 0),
+        ("chunked", "json", None, None, 0),
+        ("inline", "json", Some(json!([])), Some(vec![]), 0),
+        ("inline", "json", None, None, 0),
+        ("external", "json", Some(json!([])), None, 0),
+        ("chunked", "arrow", None, Some(vec![]), 0),
+    ] {
+        let mut body = chunked_result(chunks.as_deref().unwrap_or_default(), num_rows);
+        let result = body["result_set"].as_object_mut().unwrap();
+        result.insert("delivery".into(), json!(delivery));
+        result.insert("format".into(), json!(format));
+        if chunks.is_none() {
+            result.remove("chunks");
+        }
+        if let Some(rows) = rows {
+            result.insert("rows".into(), rows);
+        }
+        let server = statement_replies(vec![
+            Reply::json(200, body).header("x-request-id", "manifest"),
+        ])
+        .await;
+        let error = server
+            .client()
+            .statement("SELECT label FROM events")
+            .submit()
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidResponse);
+        assert_eq!(error.operation(), ErrorOperation::SubmitStatement);
+        assert_eq!(error.request_id(), Some("manifest"));
+    }
+}
+
+#[tokio::test]
+async fn statement_poll_rejects_chunk_manifest_for_another_execution() {
+    let foreign_id = json!("00000000-0000-0000-0000-000000000000");
+    let mut manifest = chunked_result(&[1], 1);
+    manifest["statement_id"] = foreign_id.clone();
+    let id = STATEMENT_ID.parse().unwrap();
+    for response in [finished(foreign_id), manifest] {
+        let mut server = statement_replies(vec![Reply::json(200, response)]).await;
+        let mut handle = server.client().statement_handle(id);
+        let error = handle.refresh().await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidResponse);
+        assert_eq!(error.operation(), ErrorOperation::RefreshStatement);
+        assert_eq!(error.statement_id(), Some(id));
+        assert_eq!(
+            error.message(),
+            "statement response ID does not match handle"
+        );
+        assert!(handle.snapshot().is_none());
+        assert_statement_requests(&mut server, &[("GET", "")]);
+    }
+}
+
+#[tokio::test]
+async fn statement_chunk_shape_errors_preserve_the_immediate_manifest() {
+    for rows in [json!([]), json!([["a", "b"]]), json!([[1]])] {
+        let mut server = statement_replies(vec![
+            Reply::json(200, chunked_result(&[1], 1)),
+            Reply::json(200, json!({"rows": rows})).header("x-request-id", "chunk"),
+            Reply::json(200, json!({"rows": [["valid"]]})),
+        ])
+        .await;
+        let mut handle = server
+            .client()
+            .statement("SELECT label FROM events")
+            .submit()
+            .await
+            .unwrap();
+        let error = handle.refresh().await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidResponse);
+        assert_eq!(error.operation(), ErrorOperation::RefreshStatement);
+        assert_eq!(error.request_id(), Some("chunk"));
+        assert_eq!(error.statement_id(), Some(handle.statement_id()));
+        assert!(handle.snapshot().is_none());
+        assert_eq!(handle.wait().await.unwrap().num_rows(), 1);
+        assert_statement_requests(
+            &mut server,
+            &[("POST", ""), ("GET", "/chunks/0"), ("GET", "/chunks/0")],
+        );
+    }
+}
+
+#[tokio::test]
+async fn statement_chunk_failures_retry_reads_and_preserve_execution_identity() {
+    for (http_status, code) in [(429, "too_many_requests"), (503, "service_unavailable")] {
+        for execute in [false, true] {
+            let manifest = chunked_result(&[1, 1], 2);
+            let first = json!({"rows": [["first"]]});
+            let mut replies = vec![
+                Reply::json(200, manifest.clone()),
+                Reply::json(200, first.clone()),
+                Reply::json(
+                    http_status,
+                    json!({"error": {"code": code, "message": "busy"}}),
+                ),
+            ];
+            if execute {
+                replies.push(Reply::json(200, manifest));
+            }
+            replies.extend([
+                Reply::json(200, first),
+                Reply::json(200, json!({"rows": [["last"]]})),
+            ]);
+            let mut server = statement_replies(replies).await;
+            let client = server.client();
+            let query = client.statement("SELECT label FROM events");
+            let id = STATEMENT_ID.parse().unwrap();
+            let mut handle = if execute {
+                let error = query.execute().await.unwrap_err();
+                assert_eq!(error.operation(), ErrorOperation::ExecuteStatement);
+                assert!(!error.is_retryable());
+                assert_eq!(error.statement_id(), Some(id));
+                client.statement_handle(error.statement_id().unwrap())
+            } else {
+                let mut handle = query.submit().await.unwrap();
+                let error = handle.wait().await.unwrap_err();
+                assert_eq!(error.operation(), ErrorOperation::WaitStatement);
+                assert!(error.is_retryable());
+                assert_eq!(error.statement_id(), Some(id));
+                assert!(handle.snapshot().is_none());
+                handle
+            };
+            assert_statement_requests(
+                &mut server,
+                &[("POST", ""), ("GET", "/chunks/0"), ("GET", "/chunks/1")],
+            );
+            let rows = handle.wait().await.unwrap().into_values().unwrap();
+            assert_eq!(
+                rows,
+                vec![
+                    vec![Value::String("first".into())],
+                    vec![Value::String("last".into())]
+                ]
+            );
+            let mut expected = Vec::new();
+            if execute {
+                expected.push(("GET", ""));
+            }
+            expected.extend([("GET", "/chunks/0"), ("GET", "/chunks/1")]);
+            assert_statement_requests(&mut server, &expected);
         }
     }
 }

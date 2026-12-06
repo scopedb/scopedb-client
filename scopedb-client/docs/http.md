@@ -78,6 +78,7 @@ NDJSON input is limited to signed 64-bit integers, even for `uint` columns and n
 ```text
 POST /v1/statements
 GET  /v1/statements/{statement_id}
+GET  /v1/statements/{statement_id}/chunks/{chunk_index}
 POST /v1/statements/{statement_id}/cancel
 ```
 
@@ -97,7 +98,7 @@ The server assigns `statement_id` when accepting a submission and returns HTTP 2
 
 `snapshot()` returns the cached full status, `refresh()` fetches the full status once, and `wait()` polls to a terminal state. `cancel()` requests cancellation and caches the returned `StatementCancelResult` (plus the full snapshot when the server provides one). If `cancel()` reports `StatementCancelStatus::Cancelled`, `wait()` returns `ErrorKind::Cancelled` without an extra status request, while `refresh()` still fetches the full `StatementStatus` if it has not been loaded yet. If `cancel()` reports `Finished` or `Failed` without a full snapshot, `refresh()` or `wait()` fetches `GET /v1/statements/{statement_id}` to retrieve the result set or failure details. Terminal snapshots are cached locally and do not trigger another request. Dropping a waiting future stops local polling without cancelling server execution.
 
-The JSON result format encodes cells as strings or null, with field metadata providing their types. `raw_rows()` preserves those wire cells. Use value or object conversions for typed values; duplicate field names are rejected by object conversion.
+The JSON result format encodes cells as strings or null, with field metadata providing their types. Finished `result_set` payloads use either inline delivery (`"delivery": "inline"` or omitted on older servers, carrying `rows`) or chunked delivery (`"delivery": "chunked"`, carrying a `chunks` manifest without `rows`). For chunked results, `refresh()` and `wait()` fetch each chunk sequentially via `GET /v1/statements/{statement_id}/chunks/{chunk_index}` (returning `{ "rows": [...] }`) and validate chunk row counts and column widths before exposing `StatementStatus::Finished`. `raw_rows()` preserves those wire cells. Use value or object conversions for typed values; duplicate field names are rejected by object conversion.
 
 ## Errors
 
