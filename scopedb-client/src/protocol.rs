@@ -232,6 +232,63 @@ pub async fn decode_statement_response(
     Err(decode_http_error(code, &headers, &payload, operation))
 }
 
+pub async fn decode_cancel_response(
+    r: reqwest::Response,
+    statement_id: Uuid,
+) -> Result<(StatementCancelResult, Option<StatementStatus>), Error> {
+    let operation = ErrorOperation::CancelStatement;
+    let code = r.status();
+    let headers = r.headers().clone();
+    let payload = r.bytes().await.map_err(|err| {
+        let kind = if err.is_timeout() {
+            ErrorKind::Timeout
+        } else {
+            ErrorKind::Unavailable
+        };
+        apply_response_metadata(
+            Error::new(kind, operation, "failed to read response body")
+                .set_source(err)
+                .with_transient_failure(true),
+            code,
+            &headers,
+        )
+    })?;
+    if !code.is_success() {
+        return Err(decode_http_error(code, &headers, &payload, operation));
+    }
+
+    let result: StatementCancelResult = serde_json::from_slice(&payload).map_err(|err| {
+        apply_response_metadata(
+            Error::new(
+                ErrorKind::InvalidResponse,
+                operation,
+                "failed to decode cancel response",
+            )
+            .set_source(err),
+            code,
+            &headers,
+        )
+    })?;
+    if result.statement_id != statement_id {
+        return Err(apply_response_metadata(
+            Error::new(
+                ErrorKind::InvalidResponse,
+                operation,
+                format!(
+                    "cancel response statement_id {} did not match {statement_id}",
+                    result.statement_id
+                ),
+            ),
+            code,
+            &headers,
+        ));
+    }
+    let full_status = serde_json::from_slice::<StatementStatus>(&payload)
+        .ok()
+        .filter(StatementStatus::is_terminated);
+    Ok((result, full_status))
+}
+
 pub fn decode_http_error(
     status: StatusCode,
     headers: &HeaderMap,
@@ -346,6 +403,23 @@ pub struct StatementRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<f64>,
     pub format: &'static str,
+}
+
+/// Terminal status reported when cancelling a statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatementCancelStatus {
+    Cancelled,
+    Finished,
+    Failed,
+}
+
+/// Result returned by [`StatementHandle::cancel`](crate::StatementHandle::cancel).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatementCancelResult {
+    pub statement_id: Uuid,
+    pub status: StatementCancelStatus,
 }
 
 /// Execution status snapshot of a submitted statement.

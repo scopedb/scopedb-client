@@ -36,12 +36,14 @@ use crate::ErrorKind;
 use crate::ErrorOperation;
 use crate::ResultSet;
 use crate::Statement;
+use crate::StatementCancelResult;
 use crate::StatementHandle;
 use crate::StatementStatus;
 use crate::Table;
 use crate::protocol::StatementRequest;
 use crate::protocol::apply_response_metadata;
 use crate::protocol::decode_append_error;
+use crate::protocol::decode_cancel_response;
 use crate::protocol::decode_statement_response;
 
 const JSON_CONTENT_ENCODING: &str = "zstd";
@@ -436,7 +438,7 @@ impl Client {
     pub(crate) async fn cancel_statement(
         &self,
         statement_id: Uuid,
-    ) -> Result<StatementStatus, Error> {
+    ) -> Result<(StatementCancelResult, Option<StatementStatus>), Error> {
         let path = format!("v1/statements/{statement_id}/cancel");
         let url = self.make_url(&path)?;
         let response = self
@@ -457,7 +459,7 @@ impl Client {
                 .set_source(err)
                 .with_transient_failure(true)
             })?;
-        decode_statement_response(response, ErrorOperation::CancelStatement).await
+        decode_cancel_response(response, statement_id).await
     }
 
     #[track_caller]

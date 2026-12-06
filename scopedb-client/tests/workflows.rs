@@ -29,6 +29,7 @@ use scopedb_client::CatalogSearchAnalyzer;
 use scopedb_client::Error;
 use scopedb_client::ErrorKind;
 use scopedb_client::ErrorOperation;
+use scopedb_client::StatementCancelStatus;
 use scopedb_client::StatementStatus;
 use scopedb_client::Value;
 use scopedb_client::WriteErrorReason;
@@ -517,9 +518,19 @@ async fn query_recovery_reads_the_original_execution() {
 async fn submitted_execution_can_be_cancelled_and_observed_again() {
     let mut server = Server::start(|request| async move {
         if request.target.contains("/cancel") {
+            assert_eq!(request.method, "POST");
             assert_eq!(
                 request.target,
                 format!("/proxy/v1/statements/{STATEMENT_ID}/cancel")
+            );
+            Some(Reply::json(
+                200,
+                json!({"statement_id": STATEMENT_ID, "status": "cancelled"}),
+            ))
+        } else if request.method == "GET" {
+            assert_eq!(
+                request.target,
+                format!("/proxy/v1/statements/{STATEMENT_ID}")
             );
             Some(Reply::json(
                 200,
@@ -536,19 +547,147 @@ async fn submitted_execution_can_be_cancelled_and_observed_again() {
         .submit()
         .await
         .unwrap();
+    let result = handle.cancel().await.unwrap();
+    assert_eq!(result.status, StatementCancelStatus::Cancelled);
+    assert_eq!(result.statement_id, handle.statement_id());
     assert!(matches!(
-        handle.cancel().await.unwrap(),
-        StatementStatus::Cancelled(_)
+        handle.snapshot(),
+        Some(StatementStatus::Running(_))
     ));
+    assert_eq!(handle.cancel().await.unwrap(), result);
     assert_eq!(
         handle.wait().await.unwrap_err().kind(),
         ErrorKind::Cancelled
     );
+    assert_eq!(server.received().len(), 2);
     assert!(matches!(
         handle.refresh().await.unwrap(),
         StatementStatus::Cancelled(_)
     ));
-    assert_eq!(server.received().len(), 2);
+    assert!(matches!(
+        handle.snapshot(),
+        Some(StatementStatus::Cancelled(_))
+    ));
+    assert_eq!(server.received().len(), 1);
+}
+
+#[tokio::test]
+async fn slim_cancel_fetches_finished_results_or_failure_details_on_wait() {
+    for (wire_status, expected) in [
+        ("finished", StatementCancelStatus::Finished),
+        ("failed", StatementCancelStatus::Failed),
+    ] {
+        let mut server = Server::start(move |request| async move {
+            if request.method == "POST" {
+                assert_eq!(
+                    request.target,
+                    format!("/proxy/v1/statements/{STATEMENT_ID}/cancel")
+                );
+                return Some(Reply::json(
+                    200,
+                    json!({"statement_id": STATEMENT_ID, "status": wire_status}),
+                ));
+            }
+            assert_eq!(request.method, "GET");
+            assert_eq!(
+                request.target,
+                format!("/proxy/v1/statements/{STATEMENT_ID}")
+            );
+            let full = if expected == StatementCancelStatus::Finished {
+                finished(json!(STATEMENT_ID))
+            } else {
+                let mut full = statement(json!(STATEMENT_ID), "failed");
+                full["error"] = json!({"code": "statement_timeout", "message": "query timed out"});
+                full
+            };
+            Some(Reply::json(200, full))
+        })
+        .await;
+        let mut handle = server
+            .client()
+            .statement_handle(STATEMENT_ID.parse().unwrap());
+        assert_eq!(handle.cancel().await.unwrap().status, expected);
+        assert!(handle.snapshot().is_none());
+        assert_eq!(server.received().len(), 1);
+        let result = handle.wait().await;
+        if expected == StatementCancelStatus::Finished {
+            assert_eq!(result.unwrap().num_rows(), 2);
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Timeout);
+            assert_eq!(error.statement_details().unwrap().code, "statement_timeout");
+        }
+        assert_eq!(server.received().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn full_cancel_response_caches_the_terminal_snapshot() {
+    for (body, expected) in [
+        (
+            statement(json!(STATEMENT_ID), "cancelled"),
+            StatementCancelStatus::Cancelled,
+        ),
+        (
+            finished(json!(STATEMENT_ID)),
+            StatementCancelStatus::Finished,
+        ),
+    ] {
+        let mut server = Server::start(move |_| {
+            let body = body.clone();
+            async move { Some(Reply::json(200, body)) }
+        })
+        .await;
+        let mut handle = server
+            .client()
+            .statement_handle(STATEMENT_ID.parse().unwrap());
+        let cancel = handle.cancel().await.unwrap();
+        assert_eq!(cancel.status, expected);
+        match expected {
+            StatementCancelStatus::Cancelled => {
+                assert!(matches!(
+                    handle.snapshot(),
+                    Some(StatementStatus::Cancelled(_))
+                ));
+                assert_eq!(
+                    handle.wait().await.unwrap_err().kind(),
+                    ErrorKind::Cancelled
+                );
+            }
+            StatementCancelStatus::Finished => {
+                assert!(matches!(
+                    handle.snapshot(),
+                    Some(StatementStatus::Finished(_))
+                ));
+                assert_eq!(handle.wait().await.unwrap().num_rows(), 2);
+            }
+            StatementCancelStatus::Failed => unreachable!(),
+        }
+        assert!(handle.refresh().await.unwrap().is_terminated());
+        assert_eq!(handle.cancel().await.unwrap(), cancel);
+        assert_eq!(server.received().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn cancel_rejects_a_mismatched_statement_id() {
+    let server = Server::start(|_| async {
+        Some(Reply::json(
+            200,
+            json!({"statement_id": "00000000-0000-0000-0000-000000000000", "status": "cancelled"}),
+        ))
+    })
+    .await;
+    let id = STATEMENT_ID.parse().unwrap();
+    let error = server
+        .client()
+        .statement_handle(id)
+        .cancel()
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidResponse);
+    assert_eq!(error.operation(), ErrorOperation::CancelStatement);
+    assert_eq!(error.statement_id(), Some(id));
 }
 
 #[tokio::test]
