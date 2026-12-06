@@ -386,7 +386,6 @@ impl Client {
         let url = self.make_url("v1/statements")?;
         let response = self
             .post_json(url, &request)?
-            .query(&[("format", request.format)])
             .headers(traceparent_headers())
             .send()
             .await
@@ -415,7 +414,6 @@ impl Client {
         let response = self
             .request(Method::GET, url)
             .headers(traceparent_headers())
-            .query(&[("format", "json")])
             .send()
             .await
             .map_err(|err| {
@@ -444,7 +442,6 @@ impl Client {
         let response = self
             .request(Method::POST, url)
             .headers(traceparent_headers())
-            .query(&[("format", "json")])
             .send()
             .await
             .map_err(|err| {

@@ -251,6 +251,7 @@ async fn submitted_query_returns_typed_rows() {
     let mut server = Server::start(|request| async move {
         if request.method == "POST" {
             let body = request.json();
+            assert_eq!(body["format"], "json");
             assert_eq!(body["timeout_seconds"], 30.0);
             assert!(body.get("max_elapsed_seconds").is_none());
             assert!(body.get("max_estimated_seconds").is_none());
@@ -274,8 +275,11 @@ async fn submitted_query_returns_typed_rows() {
     assert_eq!(rows[1]["label"], Value::Null);
     let requests = server.received();
     assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].target, "/proxy/v1/statements?format=json");
-    assert!(requests[1].target.contains(STATEMENT_ID));
+    assert_eq!(requests[0].target, "/proxy/v1/statements");
+    assert_eq!(
+        requests[1].target,
+        format!("/proxy/v1/statements/{STATEMENT_ID}")
+    );
 }
 
 #[tokio::test]
@@ -513,7 +517,10 @@ async fn query_recovery_reads_the_original_execution() {
 async fn submitted_execution_can_be_cancelled_and_observed_again() {
     let mut server = Server::start(|request| async move {
         if request.target.contains("/cancel") {
-            assert!(request.target.contains(STATEMENT_ID));
+            assert_eq!(
+                request.target,
+                format!("/proxy/v1/statements/{STATEMENT_ID}/cancel")
+            );
             Some(Reply::json(
                 200,
                 statement(json!(STATEMENT_ID), "cancelled"),
