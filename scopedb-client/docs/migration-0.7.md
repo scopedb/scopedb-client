@@ -14,7 +14,7 @@ Statement identifiers are opaque strings instead of UUIDs. The server still assi
 | `Error::statement_id() -> Option<Uuid>`   | `Option<&str>`                                    |
 | `statement_id: Uuid` status fields        | `statement_id: String`                            |
 
-Store the identifier as an owned `String` and pass it back unchanged. Submission, refresh, cancellation, and resume already take the value the server returned:
+Store the identifier as an owned `String` and pass it back unchanged. Submission returns it, and refresh, cancellation, and resume take it back unchanged:
 
 ```rust,no_run
 # async fn example(client: scopedb_client::Client) -> Result<(), scopedb_client::Error> {
