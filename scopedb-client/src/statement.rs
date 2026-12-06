@@ -15,8 +15,6 @@
 use std::cmp;
 use std::time::Duration;
 
-use uuid::Uuid;
-
 use crate::Client;
 use crate::Error;
 use crate::ErrorKind;
@@ -72,7 +70,7 @@ impl Statement {
 
         Ok(StatementHandle {
             client,
-            statement_id: snapshot.statement_id(),
+            statement_id: snapshot.statement_id().to_owned(),
             snapshot: Some(snapshot),
         })
     }
@@ -122,14 +120,14 @@ impl Statement {
 #[derive(Debug)]
 pub struct StatementHandle {
     client: Client,
-    statement_id: Uuid,
+    statement_id: String,
     snapshot: Option<StatementStatus>,
 }
 
 impl StatementHandle {
-    /// Returns the statement ID.
-    pub fn statement_id(&self) -> Uuid {
-        self.statement_id
+    /// Returns the opaque statement ID.
+    pub fn statement_id(&self) -> &str {
+        &self.statement_id
     }
 
     /// Returns the most recently observed [`StatementStatus`], if any, without
@@ -154,9 +152,9 @@ impl StatementHandle {
 
         self.snapshot = Some(
             self.client
-                .fetch_statement(self.statement_id)
+                .fetch_statement(&self.statement_id)
                 .await
-                .map_err(|error| error.set_statement_id(self.statement_id))?,
+                .map_err(|error| error.set_statement_id(self.statement_id.clone()))?,
         );
         Ok(self.snapshot.as_ref().expect("status was just assigned"))
     }
@@ -185,7 +183,7 @@ impl StatementHandle {
                             ErrorOperation::WaitStatement,
                             failed.error.message.clone(),
                         )
-                        .set_statement_id(self.statement_id)
+                        .set_statement_id(self.statement_id.clone())
                         .set_statement_details(failed.error.clone()));
                     }
                     StatementStatus::Cancelled(cancelled) => {
@@ -194,7 +192,7 @@ impl StatementHandle {
                             ErrorOperation::WaitStatement,
                             format!("statement {} was cancelled", cancelled.statement_id),
                         )
-                        .set_statement_id(self.statement_id));
+                        .set_statement_id(self.statement_id.clone()));
                     }
                     StatementStatus::Pending(..) | StatementStatus::Running(..) => {
                         tokio::time::sleep(delay).await;
@@ -218,14 +216,14 @@ impl StatementHandle {
         }
         let status = self
             .client
-            .cancel_statement(self.statement_id)
+            .cancel_statement(&self.statement_id)
             .await
-            .map_err(|error| error.set_statement_id(self.statement_id))?;
+            .map_err(|error| error.set_statement_id(self.statement_id.clone()))?;
         self.snapshot = Some(status.clone());
         Ok(status)
     }
 
-    pub(crate) fn new(client: Client, statement_id: Uuid) -> Self {
+    pub(crate) fn new(client: Client, statement_id: String) -> Self {
         Self {
             client,
             statement_id,

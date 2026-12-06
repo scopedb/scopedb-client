@@ -24,7 +24,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Submit returns a handle for polling progress or cancelling execution.
     let mut handle = client.statement("SELECT 2 AS value").submit().await?;
-    let statement_id = handle.statement_id();
+    let statement_id = handle.statement_id().to_owned();
     println!(
         "statement {statement_id} submitted: {:?}",
         handle.snapshot()

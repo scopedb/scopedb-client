@@ -21,7 +21,6 @@ use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
 use serde::Deserialize;
 use serde::Serialize;
-use uuid::Uuid;
 
 use crate::Error;
 use crate::ErrorKind;
@@ -368,7 +367,7 @@ pub enum StatementStatus {
 #[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatementStatusPending {
-    pub statement_id: Uuid,
+    pub statement_id: String,
     pub created_at: jiff::Timestamp,
     pub progress: StatementEstimatedProgress,
 }
@@ -377,7 +376,7 @@ pub struct StatementStatusPending {
 #[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatementStatusRunning {
-    pub statement_id: Uuid,
+    pub statement_id: String,
     pub created_at: jiff::Timestamp,
     pub progress: StatementEstimatedProgress,
 }
@@ -386,7 +385,7 @@ pub struct StatementStatusRunning {
 #[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatementStatusFinished {
-    pub statement_id: Uuid,
+    pub statement_id: String,
     pub created_at: jiff::Timestamp,
     pub progress: StatementEstimatedProgress,
 
@@ -404,7 +403,7 @@ impl StatementStatusFinished {
 #[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatementStatusFailed {
-    pub statement_id: Uuid,
+    pub statement_id: String,
     pub created_at: jiff::Timestamp,
     pub progress: StatementEstimatedProgress,
     pub error: StatementErrorDetails,
@@ -423,19 +422,20 @@ pub struct StatementErrorDetails {
 #[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatementStatusCancelled {
-    pub statement_id: Uuid,
+    pub statement_id: String,
     pub created_at: jiff::Timestamp,
     pub progress: StatementEstimatedProgress,
 }
 
 impl StatementStatus {
-    pub fn statement_id(&self) -> Uuid {
+    /// Returns the opaque server-assigned statement ID.
+    pub fn statement_id(&self) -> &str {
         match self {
-            StatementStatus::Pending(s) => s.statement_id,
-            StatementStatus::Running(s) => s.statement_id,
-            StatementStatus::Finished(s) => s.statement_id,
-            StatementStatus::Failed(s) => s.statement_id,
-            StatementStatus::Cancelled(s) => s.statement_id,
+            StatementStatus::Pending(s) => &s.statement_id,
+            StatementStatus::Running(s) => &s.statement_id,
+            StatementStatus::Finished(s) => &s.statement_id,
+            StatementStatus::Failed(s) => &s.statement_id,
+            StatementStatus::Cancelled(s) => &s.statement_id,
         }
     }
 

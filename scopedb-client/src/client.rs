@@ -25,7 +25,6 @@ use reqwest::header::CONTENT_TYPE;
 use reqwest::header::HeaderValue;
 use serde::Serialize;
 use url::Url;
-use uuid::Uuid;
 
 use crate::AppendErrorDetails;
 use crate::AppendOutcome;
@@ -246,8 +245,13 @@ impl Client {
     }
 
     /// Returns a [`StatementHandle`] for an existing `statement_id` without making a request.
-    pub fn statement_handle(&self, statement_id: Uuid) -> StatementHandle {
-        StatementHandle::new(self.clone(), statement_id)
+    ///
+    /// The ID is opaque: pass back the value from
+    /// [`statement_id`](crate::StatementHandle::statement_id) or
+    /// [`Error::statement_id`] unchanged, because keys restricted to selected tables receive IDs
+    /// with an ownership suffix.
+    pub fn statement_handle(&self, statement_id: impl Into<String>) -> StatementHandle {
+        StatementHandle::new(self.clone(), statement_id.into())
     }
 
     /// Selects `table` in the default `scopedb.public` namespace.
@@ -408,7 +412,7 @@ impl Client {
     #[fastrace::trace]
     pub(crate) async fn fetch_statement(
         &self,
-        statement_id: Uuid,
+        statement_id: &str,
     ) -> Result<StatementStatus, Error> {
         let path = format!("v1/statements/{statement_id}");
         let url = self.make_url(&path)?;
@@ -426,7 +430,7 @@ impl Client {
                         ErrorKind::Unavailable
                     },
                     ErrorOperation::RefreshStatement,
-                    format!("failed to fetch statement: {statement_id:?}"),
+                    format!("failed to fetch statement: {statement_id}"),
                 )
                 .set_source(err)
                 .with_transient_failure(true)
@@ -437,7 +441,7 @@ impl Client {
     #[fastrace::trace]
     pub(crate) async fn cancel_statement(
         &self,
-        statement_id: Uuid,
+        statement_id: &str,
     ) -> Result<StatementStatus, Error> {
         let path = format!("v1/statements/{statement_id}/cancel");
         let url = self.make_url(&path)?;
@@ -455,7 +459,7 @@ impl Client {
                         ErrorKind::Unavailable
                     },
                     ErrorOperation::CancelStatement,
-                    format!("failed to cancel statement: {statement_id:?}"),
+                    format!("failed to cancel statement: {statement_id}"),
                 )
                 .set_source(err)
                 .with_transient_failure(true)

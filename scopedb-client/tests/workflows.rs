@@ -489,7 +489,7 @@ async fn query_recovery_reads_the_original_execution() {
     assert!(!error.is_retryable());
     assert_eq!(error.retry_after(), Some(Duration::from_secs(1)));
     let id = error.statement_id().unwrap();
-    assert_eq!(id.to_string(), STATEMENT_ID);
+    assert_eq!(id, STATEMENT_ID);
     assert_eq!(
         client.statement_handle(id).wait().await.unwrap().num_rows(),
         2
@@ -505,8 +505,33 @@ async fn query_recovery_reads_the_original_execution() {
     assert!(
         requests[1..]
             .iter()
-            .all(|request| request.target.contains(&id.to_string()))
+            .all(|request| request.target.contains(id))
     );
+}
+
+#[tokio::test]
+async fn statement_ids_are_opaque() {
+    const SIGNED_ID: &str = "019b8341-f87c-7e47-a163-cbe62220cb71.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let server = Server::start(|request| async move {
+        if request.method == "POST" {
+            return Some(Reply::json(202, statement(json!(SIGNED_ID), "running")));
+        }
+        assert!(request.target.contains(SIGNED_ID));
+        Some(Reply::json(200, finished(json!(SIGNED_ID))))
+    })
+    .await;
+    let mut handle = server
+        .client()
+        .statement("SELECT id FROM events")
+        .submit()
+        .await
+        .unwrap();
+    assert_eq!(handle.statement_id(), SIGNED_ID);
+    assert_eq!(
+        handle.statement_id(),
+        handle.snapshot().unwrap().statement_id()
+    );
+    assert_eq!(handle.wait().await.unwrap().num_rows(), 2);
 }
 
 #[tokio::test]

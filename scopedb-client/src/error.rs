@@ -17,7 +17,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::StatusCode;
-use uuid::Uuid;
 
 use crate::AppendAdmissionResult;
 use crate::AppendDeliveryOutcome;
@@ -247,7 +246,7 @@ enum FailureDetails {
         interruption: Option<WriteErrorDetails>,
     },
     Statement {
-        id: Option<Uuid>,
+        id: Option<String>,
         details: Option<StatementErrorDetails>,
         submitted: bool,
     },
@@ -361,12 +360,13 @@ impl Error {
 
     /// Returns the server-assigned statement ID for failures after submission.
     ///
+    /// The ID is opaque: keys restricted to selected tables receive IDs with an ownership suffix.
     /// Pass the ID to [`Client::statement_handle`](crate::Client::statement_handle) to inspect or
     /// wait on the execution. Failed submissions return `None`. Reconcile possible effects before
     /// replaying a write unless [`is_retryable`](Self::is_retryable) returns `true`.
-    pub fn statement_id(&self) -> Option<Uuid> {
+    pub fn statement_id(&self) -> Option<&str> {
         match self.failure.as_deref() {
-            Some(FailureDetails::Statement { id, .. }) => *id,
+            Some(FailureDetails::Statement { id, .. }) => id.as_deref(),
             _ => None,
         }
     }
@@ -623,7 +623,7 @@ impl Error {
         self
     }
 
-    pub(crate) fn set_statement_id(mut self, id: Uuid) -> Self {
+    pub(crate) fn set_statement_id(mut self, id: String) -> Self {
         match self.failure.as_deref_mut() {
             Some(FailureDetails::Statement { id: current, .. }) => *current = Some(id),
             None => {
