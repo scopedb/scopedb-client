@@ -247,9 +247,8 @@ impl Client {
     /// Returns a [`StatementHandle`] for an existing `statement_id` without making a request.
     ///
     /// The ID is opaque: pass back the value from
-    /// [`statement_id`](crate::StatementHandle::statement_id) or
-    /// [`Error::statement_id`] unchanged, because keys restricted to selected tables receive IDs
-    /// with an ownership suffix.
+    /// [`statement_id`](crate::StatementHandle::statement_id) or [`Error::statement_id`]
+    /// unchanged, because keys restricted to selected tables add an ownership suffix.
     pub fn statement_handle(&self, statement_id: impl Into<String>) -> StatementHandle {
         StatementHandle::new(self.clone(), statement_id.into())
     }
