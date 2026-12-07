@@ -360,7 +360,6 @@ impl Error {
 
     /// Returns the server-assigned statement ID for failures after submission.
     ///
-    /// The ID is opaque: keys restricted to selected tables receive IDs with an ownership suffix.
     /// Pass the ID to [`Client::statement_handle`](crate::Client::statement_handle) to inspect or
     /// wait on the execution. Failed submissions return `None`. Reconcile possible effects before
     /// replaying a write unless [`is_retryable`](Self::is_retryable) returns `true`.

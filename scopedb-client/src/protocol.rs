@@ -428,7 +428,6 @@ pub struct StatementStatusCancelled {
 }
 
 impl StatementStatus {
-    /// Returns the opaque server-assigned statement ID.
     pub fn statement_id(&self) -> &str {
         match self {
             StatementStatus::Pending(s) => &s.statement_id,

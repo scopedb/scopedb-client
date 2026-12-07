@@ -125,7 +125,7 @@ pub struct StatementHandle {
 }
 
 impl StatementHandle {
-    /// Returns the opaque statement ID.
+    /// Returns the statement ID.
     pub fn statement_id(&self) -> &str {
         &self.statement_id
     }
