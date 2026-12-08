@@ -36,7 +36,7 @@ GET /v1/catalog/databases/{database}/schemas/{schema}/tables/{table}/stats
 { "num_rows": 42, "compressed_bytes": 512, "uncompressed_bytes": 2048 }
 ```
 
-Each counter accepts a non-negative 64-bit signed integer or JSON null. The SDK returns zero for each null counter. A missing or invalid counter produces `ErrorKind::InvalidResponse`.
+The SDK accepts a non-negative `i64` row count and `u64` byte counts. It returns each size as a `scopedb_client::bsize::BSize64`. Use `.bytes()` for the integer count or `.display()` for a human-readable size. Serializing `TableStats` writes integer byte counts. Each JSON `null` field reads as zero. A missing or invalid field produces `ErrorKind::InvalidResponse`.
 
 ## Table ingest
 

@@ -33,6 +33,7 @@ use scopedb_client::StatementStatus;
 use scopedb_client::TableStats;
 use scopedb_client::Value;
 use scopedb_client::WriteErrorReason;
+use scopedb_client::bsize::BSize64;
 use serde_json::json;
 use tokio::sync::Notify;
 use tokio::sync::watch;
@@ -573,7 +574,7 @@ async fn table_stats_reads_selected_table() {
         let body = if request.target.ends_with("/empty/stats") {
             json!({"num_rows": null, "compressed_bytes": null, "uncompressed_bytes": null})
         } else {
-            json!({"num_rows": 17, "compressed_bytes": 4096, "uncompressed_bytes": i64::MAX})
+            json!({"num_rows": 17, "compressed_bytes": 4096, "uncompressed_bytes": u64::MAX})
         };
         Some(Reply::json(200, body))
     })
@@ -581,7 +582,11 @@ async fn table_stats_reads_selected_table() {
     let client = server.client();
     assert_eq!(
         client.table("empty").stats().await.unwrap(),
-        TableStats::default()
+        TableStats {
+            num_rows: 0,
+            compressed_bytes: BSize64::b(0),
+            uncompressed_bytes: BSize64::b(0),
+        }
     );
     let stats = client
         .table("events%2026")
@@ -594,9 +599,13 @@ async fn table_stats_reads_selected_table() {
         stats,
         TableStats {
             num_rows: 17,
-            compressed_bytes: 4096,
-            uncompressed_bytes: i64::MAX,
+            compressed_bytes: BSize64::kib(4),
+            uncompressed_bytes: BSize64::b(u64::MAX),
         }
+    );
+    assert_eq!(
+        serde_json::to_value(stats).unwrap(),
+        json!({"num_rows": 17, "compressed_bytes": 4096, "uncompressed_bytes": u64::MAX}),
     );
     for target in [
         "/proxy/v1/catalog/databases/scopedb/schemas/public/tables/empty/stats",
@@ -619,6 +628,18 @@ async fn table_stats_rejects_invalid_responses() {
         (
             200,
             r#"{"num_rows":-1,"compressed_bytes":0,"uncompressed_bytes":0}"#,
+        ),
+        (
+            200,
+            r#"{"num_rows":0,"compressed_bytes":-1,"uncompressed_bytes":0}"#,
+        ),
+        (
+            200,
+            r#"{"num_rows":0,"compressed_bytes":0,"uncompressed_bytes":true}"#,
+        ),
+        (
+            200,
+            r#"{"num_rows":0,"compressed_bytes":18446744073709551616,"uncompressed_bytes":0}"#,
         ),
         (
             200,

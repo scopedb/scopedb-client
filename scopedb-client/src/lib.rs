@@ -23,6 +23,8 @@
 )]
 #![doc = include_str!("../README.md")]
 
+/// Byte-size types used by [`TableStats`].
+pub use bsize;
 /// Re-exported HTTP client crate for configuring [`ClientBuilder::http_client`].
 pub use reqwest;
 
