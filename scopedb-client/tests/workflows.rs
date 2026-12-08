@@ -30,6 +30,7 @@ use scopedb_client::Error;
 use scopedb_client::ErrorKind;
 use scopedb_client::ErrorOperation;
 use scopedb_client::StatementStatus;
+use scopedb_client::TableStats;
 use scopedb_client::Value;
 use scopedb_client::WriteErrorReason;
 use serde_json::json;
@@ -564,6 +565,113 @@ async fn lost_submission_response_leaves_statement_id_unset_and_non_retryable() 
     let request = server.next().await;
     assert!(request.json().get("statement_id").is_none());
     assert!(server.received().is_empty());
+}
+
+#[tokio::test]
+async fn table_stats_reads_selected_table() {
+    let mut server = Server::start(|request| async move {
+        let body = if request.target.ends_with("/empty/stats") {
+            json!({"num_rows": null, "compressed_bytes": null, "uncompressed_bytes": null})
+        } else {
+            json!({"num_rows": 17, "compressed_bytes": 4096, "uncompressed_bytes": i64::MAX})
+        };
+        Some(Reply::json(200, body))
+    })
+    .await;
+    let client = server.client();
+    assert_eq!(
+        client.table("empty").stats().await.unwrap(),
+        TableStats::default()
+    );
+    let stats = client
+        .table("events%2026")
+        .with_database("archive/logs")
+        .with_schema("public v2")
+        .stats()
+        .await
+        .unwrap();
+    assert_eq!(
+        stats,
+        TableStats {
+            num_rows: 17,
+            compressed_bytes: 4096,
+            uncompressed_bytes: i64::MAX,
+        }
+    );
+    for target in [
+        "/proxy/v1/catalog/databases/scopedb/schemas/public/tables/empty/stats",
+        "/proxy/v1/catalog/databases/archive%2Flogs/schemas/public%20v2/tables/events%252026/stats",
+    ] {
+        let request = server.next().await;
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.target, target);
+        assert_eq!(request.headers["authorization"], "Bearer test-key");
+        assert_eq!(request.headers["x-scopedb-client"], EXPECTED_CLIENT);
+    }
+}
+
+#[tokio::test]
+async fn table_stats_rejects_invalid_responses() {
+    for (status, body) in [
+        (200, "{"),
+        (200, "[1,2,3]"),
+        (200, r#"{"num_rows":0,"compressed_bytes":0}"#),
+        (
+            200,
+            r#"{"num_rows":-1,"compressed_bytes":0,"uncompressed_bytes":0}"#,
+        ),
+        (
+            200,
+            r#"{"num_rows":0,"compressed_bytes":"2","uncompressed_bytes":0}"#,
+        ),
+        (
+            200,
+            r#"{"num_rows":0,"compressed_bytes":0,"uncompressed_bytes":1.5}"#,
+        ),
+        (
+            200,
+            r#"{"num_rows":9223372036854775808,"compressed_bytes":0,"uncompressed_bytes":0}"#,
+        ),
+        (
+            200,
+            r#"{"num_rows":0,"compressed_bytes":0,"uncompressed_bytes":0,"num_rows":1}"#,
+        ),
+        (
+            202,
+            r#"{"num_rows":1,"compressed_bytes":2,"uncompressed_bytes":3}"#,
+        ),
+    ] {
+        let server = Server::start(move |_| async move {
+            Some(Reply::raw(status, body).header("x-request-id", "stats-read"))
+        })
+        .await;
+        let error = server.client().table("events").stats().await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidResponse, "{body}");
+        assert_eq!(error.operation(), ErrorOperation::ReadCatalog);
+        assert_eq!(error.http_status().unwrap().as_u16(), status);
+        assert_eq!(error.request_id(), Some("stats-read"));
+    }
+}
+
+#[tokio::test]
+async fn table_stats_preserves_http_errors() {
+    for (status, code, kind) in [
+        (404, "not_found", ErrorKind::NotFound),
+        (403, "forbidden", ErrorKind::PermissionDenied),
+    ] {
+        let server = Server::start(move |_| async move {
+            Some(Reply::json(
+                status,
+                json!({"error": {"code": code, "message": "cannot read table"}}),
+            ))
+        })
+        .await;
+        let error = server.client().table("events").stats().await.unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert_eq!(error.operation(), ErrorOperation::ReadCatalog);
+        assert_eq!(error.http_status().unwrap().as_u16(), status);
+        assert_eq!(error.code(), Some(code));
+    }
 }
 
 #[tokio::test]

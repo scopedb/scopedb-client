@@ -24,6 +24,20 @@ Definitions include databases, schemas, tables, views, comments, computed-column
 
 Mutations use the client's `write_timeout` and never retry automatically. `Error::catalog_outcome()` distinguishes a known `CatalogMutationOutcome::Rejected` from `Unknown`, which requires reading the current definition before replaying. Transport interruptions, malformed responses, and gateway or timeout responses leave the outcome unknown, even when an intermediary supplies an error code. Original server codes and diagnostics remain available; client-side uncertainty does not synthesize a server code. Reads, dry runs, and local validation failures have no mutation outcome.
 
+## Table statistics
+
+```text
+GET /v1/catalog/databases/{database}/schemas/{schema}/tables/{table}/stats
+```
+
+`Table::stats()` reads the row count and storage sizes for the selected table. A successful HTTP 200 response contains all three counters.
+
+```json
+{ "num_rows": 42, "compressed_bytes": 512, "uncompressed_bytes": 2048 }
+```
+
+Each counter accepts a non-negative 64-bit signed integer or JSON null. The SDK returns zero for each null counter. A missing or invalid counter produces `ErrorKind::InvalidResponse`.
+
 ## Table ingest
 
 ```text

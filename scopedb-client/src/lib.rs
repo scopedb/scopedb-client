@@ -128,3 +128,4 @@ pub use self::statement::StatementHandle;
 
 mod table;
 pub use self::table::Table;
+pub use self::table::TableStats;

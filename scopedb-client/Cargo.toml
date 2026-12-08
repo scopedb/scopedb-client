@@ -29,6 +29,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+bytes = { workspace = true }
 fastrace = { workspace = true }
 fastrace-reqwest = { workspace = true }
 httpdate = { workspace = true }

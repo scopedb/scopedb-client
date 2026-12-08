@@ -1450,6 +1450,7 @@ dependencies = [
 name = "scopedb-client"
 version = "0.6.0"
 dependencies = [
+ "bytes",
  "fastrace",
  "fastrace-reqwest",
  "httpdate",

@@ -53,9 +53,13 @@ pub struct Reply {
 
 impl Reply {
     pub fn json(status: u16, body: Value) -> Self {
+        Self::raw(status, body.to_string())
+    }
+
+    pub fn raw(status: u16, body: impl Into<String>) -> Self {
         Self {
             status,
-            body: body.to_string(),
+            body: body.into(),
             headers: Vec::new(),
             body_gate: None,
         }

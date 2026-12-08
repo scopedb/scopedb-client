@@ -14,6 +14,10 @@
 
 use std::time::Duration;
 
+use serde::Deserialize;
+use serde::Deserializer;
+use serde::Serialize;
+
 use crate::AppendRowsResult;
 use crate::AppendStreamBuilder;
 use crate::AppendWriterBuilder;
@@ -25,7 +29,8 @@ use crate::Error;
 const DEFAULT_DATABASE: &str = "scopedb";
 const DEFAULT_SCHEMA: &str = "public";
 
-/// Reference to a table for appending rows or managing its catalog definition.
+/// Reference to a table for appending rows, reading statistics, and managing its catalog
+/// definition.
 ///
 /// The database and schema default to `scopedb` and `public`; override them with
 /// [`with_database`](Self::with_database) and [`with_schema`](Self::with_schema).
@@ -123,6 +128,11 @@ impl Table {
             .table(&self.database, &self.schema, &self.table)
     }
 
+    /// Reads the row count and storage sizes for this table. Each count reported as null is zero.
+    pub async fn stats(&self) -> Result<TableStats, Error> {
+        self.catalog().stats().await
+    }
+
     pub(crate) fn new(client: Client, table: String) -> Self {
         Self {
             client,
@@ -155,6 +165,28 @@ impl Table {
             .append_rows_with_timeout(&self.database, &self.schema, &self.table, payload, timeout)
             .await
     }
+}
+
+/// Row count and storage sizes for a table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TableStats {
+    /// Number of rows in the table.
+    #[serde(deserialize_with = "deserialize_count")]
+    pub num_rows: i64,
+    /// Compressed size in bytes.
+    #[serde(deserialize_with = "deserialize_count")]
+    pub compressed_bytes: i64,
+    /// Uncompressed size in bytes.
+    #[serde(deserialize_with = "deserialize_count")]
+    pub uncompressed_bytes: i64,
+}
+
+fn deserialize_count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    let count = Option::<i64>::deserialize(deserializer)?.unwrap_or_default();
+    if count < 0 {
+        return Err(serde::de::Error::custom("expected a non-negative count"));
+    }
+    Ok(count)
 }
 
 fn quote_ident(input: &str) -> String {
