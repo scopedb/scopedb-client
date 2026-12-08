@@ -44,6 +44,7 @@ use crate::protocol::apply_response_metadata;
 use crate::protocol::decode_append_error;
 use crate::protocol::decode_statement_response;
 
+const CLIENT_HEADER_VALUE: &str = concat!("scopedb-client/", env!("CARGO_PKG_VERSION"));
 const JSON_CONTENT_ENCODING: &str = "zstd";
 const UNCOMPRESSED_CONTENT_LENGTH: &str = "X-ScopeDB-Uncompressed-Content-Length";
 const ZSTD_COMPRESSION_LEVEL: i32 = 3;
@@ -505,7 +506,7 @@ impl Client {
         let request = self
             .client
             .request(method, url)
-            .header("X-ScopeDB-Client", "scopedb-client");
+            .header("X-ScopeDB-Client", CLIENT_HEADER_VALUE);
         if let Some(authorization) = &self.authorization {
             request.header(AUTHORIZATION, authorization.clone())
         } else {
