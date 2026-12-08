@@ -140,7 +140,7 @@ impl Table {
     /// println!(
     ///     "{} rows, {} compressed",
     ///     stats.num_rows,
-    ///     stats.compressed_bytes.display()
+    ///     stats.compressed_size.display()
     /// );
     /// # Ok(())
     /// # }
@@ -191,16 +191,18 @@ pub struct TableStats {
     pub num_rows: i64,
     /// Compressed size.
     #[serde(
+        rename = "compressed_bytes",
         serialize_with = "serialize_size",
         deserialize_with = "deserialize_size"
     )]
-    pub compressed_bytes: BSize64,
+    pub compressed_size: BSize64,
     /// Uncompressed size.
     #[serde(
+        rename = "uncompressed_bytes",
         serialize_with = "serialize_size",
         deserialize_with = "deserialize_size"
     )]
-    pub uncompressed_bytes: BSize64,
+    pub uncompressed_size: BSize64,
 }
 
 fn deserialize_count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {

@@ -584,8 +584,8 @@ async fn table_stats_reads_selected_table() {
         client.table("empty").stats().await.unwrap(),
         TableStats {
             num_rows: 0,
-            compressed_bytes: BSize64::b(0),
-            uncompressed_bytes: BSize64::b(0),
+            compressed_size: BSize64::b(0),
+            uncompressed_size: BSize64::b(0),
         }
     );
     let stats = client
@@ -599,8 +599,8 @@ async fn table_stats_reads_selected_table() {
         stats,
         TableStats {
             num_rows: 17,
-            compressed_bytes: BSize64::kib(4),
-            uncompressed_bytes: BSize64::b(u64::MAX),
+            compressed_size: BSize64::kib(4),
+            uncompressed_size: BSize64::b(u64::MAX),
         }
     );
     assert_eq!(
