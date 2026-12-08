@@ -94,7 +94,7 @@ pub enum ErrorOperation {
     WaitStatement,
     /// Cancelling a [`StatementHandle`](crate::StatementHandle).
     CancelStatement,
-    /// Reading a catalog snapshot.
+    /// Reading a catalog snapshot or table statistics.
     ReadCatalog,
     /// Applying or previewing a catalog definition.
     ApplyCatalog,

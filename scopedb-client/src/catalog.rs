@@ -14,9 +14,11 @@
 
 use std::marker::PhantomData;
 
+use bytes::Bytes;
 use fastrace_reqwest::traceparent_headers;
 use reqwest::Method;
 use reqwest::StatusCode;
+use reqwest::header::HeaderMap;
 use serde::Deserialize;
 use serde::Deserializer;
 use serde::Serialize;
@@ -27,6 +29,7 @@ use crate::DataType;
 use crate::Error;
 use crate::ErrorKind;
 use crate::ErrorOperation;
+use crate::TableStats;
 use crate::protocol::apply_response_metadata;
 use crate::protocol::decode_http_error;
 
@@ -356,12 +359,12 @@ impl<T> CatalogResource<T> {
         }
     }
 
-    async fn request<R: DeserializeOwned>(
+    async fn send(
         &self,
         method: Method,
         body: Option<Vec<u8>>,
         options: CatalogOptions,
-    ) -> Result<(R, String), Error> {
+    ) -> Result<(StatusCode, HeaderMap, Bytes), Error> {
         let mutation = method != Method::GET;
         let writing = mutation && !options.dry_run;
         let url = self
@@ -472,6 +475,18 @@ impl<T> CatalogResource<T> {
                 error
             });
         }
+        Ok((status, headers, bytes))
+    }
+
+    async fn request<R: DeserializeOwned>(
+        &self,
+        method: Method,
+        body: Option<Vec<u8>>,
+        options: CatalogOptions,
+    ) -> Result<(R, String), Error> {
+        let mutation = method != Method::GET;
+        let writing = mutation && !options.dry_run;
+        let (status, headers, bytes) = self.send(method, body, options).await?;
         let version = headers
             .get(reqwest::header::ETAG)
             .and_then(|h| h.to_str().ok())
@@ -532,6 +547,35 @@ impl<T> CatalogResource<T> {
             )
         })?;
         Ok((result, version))
+    }
+}
+
+impl CatalogResource<CatalogTable> {
+    pub(crate) async fn stats(mut self) -> Result<TableStats, Error> {
+        self.path.push("stats".to_owned());
+        let (status, headers, bytes) = self
+            .send(Method::GET, None, CatalogOptions::default())
+            .await
+            .map_err(|error| error.with_operation(ErrorOperation::ReadCatalog))?;
+        let error = |message| {
+            apply_response_metadata(
+                Error::new(
+                    ErrorKind::InvalidResponse,
+                    ErrorOperation::ReadCatalog,
+                    message,
+                ),
+                status,
+                &headers,
+            )
+        };
+        if status != StatusCode::OK {
+            return Err(error("expected HTTP 200 for table stats"));
+        }
+        if !bytes.trim_ascii_start().starts_with(b"{") {
+            return Err(error("expected a table stats object"));
+        }
+        serde_json::from_slice(&bytes)
+            .map_err(|source| error("invalid table stats response").set_source(source))
     }
 }
 

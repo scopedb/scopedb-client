@@ -4,6 +4,10 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 
 ## Unreleased
 
+### New Features
+
+* Add `Table::stats()` to read a table's row count and compressed and uncompressed sizes in bytes.
+
 ### Improvements
 
 * Include the Rust SDK version in the `X-ScopeDB-Client` header on every request.
