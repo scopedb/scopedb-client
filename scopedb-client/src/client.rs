@@ -49,6 +49,7 @@ const ZSTD_COMPRESSION_LEVEL: i32 = 3;
 pub const MAX_APPEND_BODY_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_APPEND_ROWS: usize = 200_000;
 const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+const CLIENT_HEADER_VALUE: &str = concat!("scopedb-client/", env!("CARGO_PKG_VERSION"));
 
 /// An async client for queries, table writes, and catalog operations.
 ///
@@ -504,7 +505,7 @@ impl Client {
         let request = self
             .client
             .request(method, url)
-            .header("X-ScopeDB-Client", "scopedb-client");
+            .header("X-ScopeDB-Client", CLIENT_HEADER_VALUE);
         if let Some(authorization) = &self.authorization {
             request.header(AUTHORIZATION, authorization.clone())
         } else {

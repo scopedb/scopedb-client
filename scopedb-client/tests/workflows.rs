@@ -276,6 +276,12 @@ async fn submitted_query_returns_typed_rows() {
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].target, "/proxy/v1/statements?format=json");
     assert!(requests[1].target.contains(STATEMENT_ID));
+    for request in &requests {
+        assert_eq!(
+            request.headers["x-scopedb-client"],
+            concat!("scopedb-client/", env!("CARGO_PKG_VERSION"))
+        );
+    }
 }
 
 #[tokio::test]
