@@ -4,6 +4,10 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 
 ## Unreleased
 
+### Improvements
+
+* Include the Rust SDK version in the `X-ScopeDB-Client` header on every request.
+
 ## v0.6.0 (2026-12-02)
 
 ### Breaking Changes

@@ -44,6 +44,7 @@ use crate::support::statement;
 mod support;
 
 const STATEMENT_ID: &str = "019b8341-f87c-7e47-a163-cbe62220cb71";
+const EXPECTED_CLIENT: &str = concat!("scopedb-client/", env!("CARGO_PKG_VERSION"));
 
 #[tokio::test]
 async fn selected_table_is_shared_by_all_write_modes() {
@@ -73,6 +74,7 @@ async fn selected_table_is_shared_by_all_write_modes() {
             "/proxy/v1/catalog/databases/analytics/schemas/logs/tables/events%2F2026/ingest"
         );
         assert_eq!(request.headers["authorization"], "Bearer test-key");
+        assert_eq!(request.headers["x-scopedb-client"], EXPECTED_CLIENT);
         assert_eq!(request.headers["content-encoding"], "zstd");
     }
 }
@@ -276,6 +278,9 @@ async fn submitted_query_returns_typed_rows() {
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].target, "/proxy/v1/statements?format=json");
     assert!(requests[1].target.contains(STATEMENT_ID));
+    for request in requests {
+        assert_eq!(request.headers["x-scopedb-client"], EXPECTED_CLIENT);
+    }
 }
 
 #[tokio::test]
@@ -739,7 +744,11 @@ async fn catalog_updates_preserve_complete_definitions_and_versions() {
         .await
         .unwrap();
     assert!(deleted.after.is_none());
-    assert_eq!(server.received().len(), 6);
+    let requests = server.received();
+    assert_eq!(requests.len(), 6);
+    for request in requests {
+        assert_eq!(request.headers["x-scopedb-client"], EXPECTED_CLIENT);
+    }
 }
 
 #[tokio::test]

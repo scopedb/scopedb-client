@@ -1,6 +1,6 @@
 # HTTP protocol
 
-All requests identify the client through `X-ScopeDB-Client: scopedb-client`. An optional API key is sent as a Bearer token.
+All requests identify the SDK and its crate version through `X-ScopeDB-Client: scopedb-client/<version>`. An optional API key is sent as a Bearer token.
 
 ## Declarative Catalog
 
