@@ -14,11 +14,9 @@
 
 use std::time::Duration;
 
-use bsize::BSize64;
 use serde::Deserialize;
 use serde::Deserializer;
 use serde::Serialize;
-use serde::Serializer;
 
 use crate::AppendRowsResult;
 use crate::AppendStreamBuilder;
@@ -130,21 +128,7 @@ impl Table {
             .table(&self.database, &self.schema, &self.table)
     }
 
-    /// Reads the row count and storage sizes for this table. Each null field is returned as zero.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// # async fn example(client: scopedb_client::Client) -> Result<(), scopedb_client::Error> {
-    /// let stats = client.table("events").stats().await?;
-    /// println!(
-    ///     "{} rows, {} compressed",
-    ///     stats.num_rows,
-    ///     stats.compressed_size.display()
-    /// );
-    /// # Ok(())
-    /// # }
-    /// ```
+    /// Reads the row count and storage sizes for this table. Each count reported as null is zero.
     pub async fn stats(&self) -> Result<TableStats, Error> {
         self.catalog().stats().await
     }
@@ -189,20 +173,12 @@ pub struct TableStats {
     /// Number of rows in the table.
     #[serde(deserialize_with = "deserialize_count")]
     pub num_rows: i64,
-    /// Compressed size.
-    #[serde(
-        rename = "compressed_bytes",
-        serialize_with = "serialize_size",
-        deserialize_with = "deserialize_size"
-    )]
-    pub compressed_size: BSize64,
-    /// Uncompressed size.
-    #[serde(
-        rename = "uncompressed_bytes",
-        serialize_with = "serialize_size",
-        deserialize_with = "deserialize_size"
-    )]
-    pub uncompressed_size: BSize64,
+    /// Compressed size in bytes.
+    #[serde(deserialize_with = "deserialize_count")]
+    pub compressed_bytes: i64,
+    /// Uncompressed size in bytes.
+    #[serde(deserialize_with = "deserialize_count")]
+    pub uncompressed_bytes: i64,
 }
 
 fn deserialize_count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
@@ -211,15 +187,6 @@ fn deserialize_count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, 
         return Err(serde::de::Error::custom("expected a non-negative count"));
     }
     Ok(count)
-}
-
-fn deserialize_size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BSize64, D::Error> {
-    let bytes = Option::<u64>::deserialize(deserializer)?.unwrap_or_default();
-    Ok(BSize64::b(bytes))
-}
-
-fn serialize_size<S: Serializer>(size: &BSize64, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_u64(size.bytes())
 }
 
 fn quote_ident(input: &str) -> String {

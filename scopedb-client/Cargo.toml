@@ -29,7 +29,6 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-bsize = { workspace = true }
 bytes = { workspace = true }
 fastrace = { workspace = true }
 fastrace-reqwest = { workspace = true }
