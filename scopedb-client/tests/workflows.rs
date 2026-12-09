@@ -420,6 +420,7 @@ async fn statement_inline_delivery_decodes_on_submit_and_poll() {
             let mut body = finished(json!(STATEMENT_ID));
             if explicit {
                 body["result_set"]["delivery"] = json!("inline");
+                body["result_set"]["chunks"] = json!(null);
             }
             let mut replies = Vec::new();
             if !immediate {
@@ -460,7 +461,9 @@ async fn statement_chunked_delivery_fetches_in_order_and_caches_complete_results
                 replies.push(Reply::json(202, statement(json!(STATEMENT_ID), "running")));
             }
             if empty {
-                replies.push(Reply::json(200, chunked_result(&[], 0)));
+                let mut body = chunked_result(&[], 0);
+                body["result_set"]["rows"] = json!(null);
+                replies.push(Reply::json(200, body));
             } else {
                 replies.push(Reply::json(200, chunked_result(&[2, 1], 3)));
                 replies.push(Reply::json(200, json!({"rows": [["first"], [null]]})));
@@ -516,6 +519,7 @@ async fn statement_delivery_rejects_invalid_manifests() {
         ("chunked", "json", Some(json!([])), Some(vec![]), 0),
         ("chunked", "json", None, None, 0),
         ("inline", "json", Some(json!([])), Some(vec![]), 0),
+        ("inline", "json", Some(json!(null)), None, 0),
         ("inline", "json", None, None, 0),
         ("external", "json", Some(json!([])), None, 0),
         ("chunked", "arrow", None, Some(vec![]), 0),
@@ -552,11 +556,16 @@ async fn statement_poll_rejects_chunk_manifest_for_another_execution() {
     let mut manifest = chunked_result(&[1], 1);
     manifest["statement_id"] = foreign_id.clone();
     for response in [finished(foreign_id), manifest] {
-        let mut server = statement_replies(vec![Reply::json(200, response)]).await;
+        let mut server = statement_replies(vec![
+            Reply::json(200, response).header("x-request-id", "mismatch"),
+        ])
+        .await;
         let mut handle = server.client().statement_handle(STATEMENT_ID);
         let error = handle.refresh().await.unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidResponse);
         assert_eq!(error.operation(), ErrorOperation::RefreshStatement);
+        assert_eq!(error.http_status().unwrap().as_u16(), 200);
+        assert_eq!(error.request_id(), Some("mismatch"));
         assert_eq!(error.statement_id(), Some(STATEMENT_ID));
         assert_eq!(
             error.message(),

@@ -7,14 +7,18 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 ### Breaking Changes
 
 * Change statement identifiers from `Uuid` to `String` (`&str` from `StatementStatus::statement_id()` and `StatementHandle::statement_id()`, `Option<&str>` from `Error::statement_id()`, `String` in the status structs). Keys restricted to selected tables identify statements as `<statement-uuid>.<ownership-tag>`, which are not UUIDs; treat the identifier as an opaque token and pass it back unchanged. `Client::statement_handle()` now takes `impl Into<String>`. See [Upgrade from 0.6 to 0.7](scopedb-client/docs/migration-0.7.md#read-statement-identifiers-as-strings).
+* Change `StatementHandle::cancel()` to return `Result<StatementCancelResult, Error>` instead of `Result<StatementStatus, Error>`, adding `StatementCancelResult` and `StatementCancelStatus` (`Cancelled`, `Finished`, `Failed`). Servers returning only `{ statement_id, status }` leave the previous `StatementHandle::snapshot()` unchanged; `wait()` returns `ErrorKind::Cancelled` directly for `Cancelled` or fetches the full status for `Finished` or `Failed`, while `refresh()` fetches the full `StatementStatus` when needed. See [Upgrade from 0.6 to 0.7](scopedb-client/docs/migration-0.7.md#inspect-statement-cancellation-outcomes).
+* Leave `StatementHandle::snapshot()` as `None` when `Statement::submit()` receives an immediate chunked result until `StatementHandle::refresh()` or `StatementHandle::wait()` fetches all chunks. Calling `cancel()` before fetching chunks resolves locally to `StatementCancelStatus::Finished` without a network request. See [Upgrade from 0.6 to 0.7](scopedb-client/docs/migration-0.7.md#handle-immediate-chunked-snapshots-after-submission).
 
 ### New Features
 
 * Add `Table::stats()` to read a table's row count and compressed and uncompressed sizes in bytes.
+* Support chunked statement result sets (`"delivery": "chunked"`), fetching chunks sequentially during `StatementHandle::refresh()` and `StatementHandle::wait()` while keeping inline delivery and synchronous `StatementStatusFinished::result_set()` access compatible across server versions.
 
 ### Improvements
 
 * Include the Rust SDK version in the `X-ScopeDB-Client` header on every request.
+* Stop sending the ignored `format=json` query parameter on statement requests; `POST /v1/statements` continues to send `"format": "json"` in the JSON request body.
 
 ## v0.6.0 (2026-12-02)
 

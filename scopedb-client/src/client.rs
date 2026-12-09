@@ -409,7 +409,7 @@ impl Client {
                 )
                 .set_source(err)
             })?;
-        decode_statement_response(response, ErrorOperation::SubmitStatement).await
+        decode_statement_response(response, ErrorOperation::SubmitStatement, None).await
     }
 
     #[fastrace::trace]
@@ -437,24 +437,15 @@ impl Client {
                 .set_source(err)
                 .with_transient_failure(true)
             })?;
-        let mismatched_id = || {
-            Error::new(
-                ErrorKind::InvalidResponse,
-                ErrorOperation::RefreshStatement,
-                "statement response ID does not match handle",
-            )
-        };
-        match decode_statement_response(response, ErrorOperation::RefreshStatement).await? {
-            DecodedStatementResponse::Status(status) => {
-                if status.statement_id() != statement_id {
-                    return Err(mismatched_id());
-                }
-                Ok(status)
-            }
+        match decode_statement_response(
+            response,
+            ErrorOperation::RefreshStatement,
+            Some(statement_id),
+        )
+        .await?
+        {
+            DecodedStatementResponse::Status(status) => Ok(status),
             DecodedStatementResponse::PendingChunked(manifest) => {
-                if manifest.statement_id != statement_id {
-                    return Err(mismatched_id());
-                }
                 self.hydrate_chunked_statement(&manifest).await
             }
         }

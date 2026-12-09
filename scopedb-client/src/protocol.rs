@@ -17,6 +17,7 @@ use std::str::FromStr;
 use std::time::Duration;
 use std::time::SystemTime;
 
+use bytes::Bytes;
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
 use serde::Deserialize;
@@ -243,23 +244,17 @@ enum WireResultSet {
         metadata: ResultSetMetadata,
         #[serde(default)]
         delivery: Delivery,
-        #[serde(default, deserialize_with = "deserialize_present")]
+        #[serde(default)]
         rows: Option<Vec<Vec<Option<String>>>>,
-        #[serde(default, deserialize_with = "deserialize_present")]
+        #[serde(default)]
         chunks: Option<Vec<ResultSetChunk>>,
     },
-}
-
-// A missing field is allowed, but an explicit null is not a row or chunk list.
-fn deserialize_present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(d).map(Some)
 }
 
 pub async fn decode_statement_response(
     r: reqwest::Response,
     operation: ErrorOperation,
+    expected_statement_id: Option<&str>,
 ) -> Result<DecodedStatementResponse, Error> {
     let (response, code, headers) = decode_statement_body(r, operation).await?;
     let invalid = |message| {
@@ -269,6 +264,18 @@ pub async fn decode_statement_response(
             &headers,
         )
     };
+    if let Some(expected_id) = expected_statement_id {
+        let actual_id = match &response {
+            WireStatementStatus::Pending(s) => s.statement_id.as_str(),
+            WireStatementStatus::Running(s) => s.statement_id.as_str(),
+            WireStatementStatus::Failed(s) => s.statement_id.as_str(),
+            WireStatementStatus::Cancelled(s) => s.statement_id.as_str(),
+            WireStatementStatus::Finished { statement_id, .. } => statement_id.as_str(),
+        };
+        if actual_id != expected_id {
+            return Err(invalid("statement response ID does not match handle"));
+        }
+    }
     let status = match response {
         WireStatementStatus::Pending(s) => StatementStatus::Pending(s),
         WireStatementStatus::Running(s) => StatementStatus::Running(s),
@@ -349,10 +356,10 @@ pub async fn decode_statement_chunk_response(
     Ok(rows)
 }
 
-async fn decode_statement_body<T: serde::de::DeserializeOwned>(
+async fn read_statement_payload(
     r: reqwest::Response,
     operation: ErrorOperation,
-) -> Result<(T, StatusCode, HeaderMap), Error> {
+) -> Result<(Bytes, StatusCode, HeaderMap), Error> {
     let code = r.status();
     let headers = r.headers().clone();
     let payload = r.bytes().await.map_err(|err| {
@@ -365,27 +372,45 @@ async fn decode_statement_body<T: serde::de::DeserializeOwned>(
             operation,
             "failed to read response body",
         )
-        .set_source(err);
-        let error = error.with_transient_failure(operation != ErrorOperation::SubmitStatement);
+        .set_source(err)
+        .with_transient_failure(operation != ErrorOperation::SubmitStatement);
         apply_response_metadata(error, code, &headers)
     })?;
-    if code.is_success() {
-        let result = serde_json::from_slice(&payload).map_err(|err| {
-            apply_response_metadata(
-                Error::new(
-                    ErrorKind::InvalidResponse,
-                    operation,
-                    "failed to decode response body",
-                )
-                .set_source(err),
-                code,
-                &headers,
-            )
-        })?;
-        return Ok((result, code, headers));
+    if !code.is_success() {
+        return Err(decode_http_error(code, &headers, &payload, operation));
     }
+    Ok((payload, code, headers))
+}
 
-    Err(decode_http_error(code, &headers, &payload, operation))
+fn decode_json_payload<T: serde::de::DeserializeOwned>(
+    payload: &[u8],
+    code: StatusCode,
+    headers: &HeaderMap,
+    operation: ErrorOperation,
+    message: &'static str,
+) -> Result<T, Error> {
+    serde_json::from_slice(payload).map_err(|err| {
+        apply_response_metadata(
+            Error::new(ErrorKind::InvalidResponse, operation, message).set_source(err),
+            code,
+            headers,
+        )
+    })
+}
+
+async fn decode_statement_body<T: serde::de::DeserializeOwned>(
+    r: reqwest::Response,
+    operation: ErrorOperation,
+) -> Result<(T, StatusCode, HeaderMap), Error> {
+    let (payload, code, headers) = read_statement_payload(r, operation).await?;
+    let result = decode_json_payload(
+        &payload,
+        code,
+        &headers,
+        operation,
+        "failed to decode response body",
+    )?;
+    Ok((result, code, headers))
 }
 
 pub async fn decode_cancel_response(
@@ -393,38 +418,14 @@ pub async fn decode_cancel_response(
     statement_id: &str,
 ) -> Result<(StatementCancelResult, Option<StatementStatus>), Error> {
     let operation = ErrorOperation::CancelStatement;
-    let code = r.status();
-    let headers = r.headers().clone();
-    let payload = r.bytes().await.map_err(|err| {
-        let kind = if err.is_timeout() {
-            ErrorKind::Timeout
-        } else {
-            ErrorKind::Unavailable
-        };
-        apply_response_metadata(
-            Error::new(kind, operation, "failed to read response body")
-                .set_source(err)
-                .with_transient_failure(true),
-            code,
-            &headers,
-        )
-    })?;
-    if !code.is_success() {
-        return Err(decode_http_error(code, &headers, &payload, operation));
-    }
-
-    let result: StatementCancelResult = serde_json::from_slice(&payload).map_err(|err| {
-        apply_response_metadata(
-            Error::new(
-                ErrorKind::InvalidResponse,
-                operation,
-                "failed to decode cancel response",
-            )
-            .set_source(err),
-            code,
-            &headers,
-        )
-    })?;
+    let (payload, code, headers) = read_statement_payload(r, operation).await?;
+    let result: StatementCancelResult = decode_json_payload(
+        &payload,
+        code,
+        &headers,
+        operation,
+        "failed to decode cancel response",
+    )?;
     if result.statement_id != statement_id {
         return Err(apply_response_metadata(
             Error::new(
