@@ -545,6 +545,7 @@ async fn statement_delivery_rejects_invalid_manifests() {
         ("chunked", "json", None, Some(vec![1]), 2),
         ("chunked", "json", None, Some(vec![usize::MAX, 1]), 0),
         ("chunked", "json", Some(json!([])), Some(vec![]), 0),
+        ("chunked", "json", Some(json!(null)), Some(vec![]), 0),
         ("chunked", "json", None, None, 0),
         ("inline", "json", Some(json!([])), Some(vec![]), 0),
         ("inline", "json", Some(json!(null)), None, 0),
@@ -575,6 +576,69 @@ async fn statement_delivery_rejects_invalid_manifests() {
         assert_eq!(error.kind(), ErrorKind::InvalidResponse);
         assert_eq!(error.operation(), ErrorOperation::SubmitStatement);
         assert_eq!(error.request_id(), Some("manifest"));
+    }
+}
+
+#[tokio::test]
+async fn statement_delivery_ignores_unknown_fields_and_rejects_explicit_nulls() {
+    // Additive result_set extensions from newer servers stay forward compatible.
+    for (body, replies) in [
+        (
+            {
+                let mut body = finished(json!(STATEMENT_ID));
+                body["result_set"]["future_extension"] = json!({"ttl_seconds": 30});
+                body
+            },
+            vec![],
+        ),
+        (
+            {
+                let mut body = chunked_result(&[1], 1);
+                body["result_set"]["future_extension"] = json!(true);
+                body
+            },
+            vec![json!({"rows": [["first"]]})],
+        ),
+    ] {
+        let mut replies: Vec<Reply> = replies
+            .into_iter()
+            .map(|body| Reply::json(200, body))
+            .collect();
+        replies.insert(0, Reply::json(200, body));
+        let server = statement_replies(replies).await;
+        let result = server
+            .client()
+            .statement("SELECT label FROM events")
+            .execute()
+            .await
+            .unwrap();
+        assert!(!result.to_values().unwrap().is_empty());
+    }
+
+    // Only a missing `delivery` reads as inline; explicit nulls are not
+    // absent payloads in either delivery mode.
+    for body in [
+        {
+            let mut body = finished(json!(STATEMENT_ID));
+            body["result_set"]["delivery"] = json!(null);
+            body
+        },
+        {
+            let mut body = finished(json!(STATEMENT_ID));
+            body["result_set"]["delivery"] = json!("inline");
+            body["result_set"]["chunks"] = json!(null);
+            body
+        },
+    ] {
+        let server = statement_replies(vec![Reply::json(200, body)]).await;
+        let error = server
+            .client()
+            .statement("SELECT label FROM events")
+            .submit()
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidResponse);
+        assert_eq!(error.operation(), ErrorOperation::SubmitStatement);
     }
 }
 
