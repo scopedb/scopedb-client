@@ -24,12 +24,7 @@ const SECTION_ORDER: [&str; 4] = [
     "Improvements",
 ];
 
-// Dated blocks up to and including this version predate the structural
-// rules and stay exempt; Unreleased and every newer dated block are checked.
-fn historical_cutoff() -> semver::Version {
-    semver::Version::new(0, 8, 0)
-}
-
+#[derive(Debug)]
 struct Block {
     title: String,
     body: String,
@@ -47,6 +42,12 @@ pub fn check_workspace(root: &Path) -> Vec<String> {
     }
     violations.extend(check_migration_wiring(root));
     violations
+}
+
+// Dated blocks up to and including this version predate the structural
+// rules and stay exempt; Unreleased and every newer dated block are checked.
+fn historical_cutoff() -> semver::Version {
+    semver::Version::new(0, 8, 0)
 }
 
 fn check_changelog(content: &str, root: &Path) -> Vec<String> {
