@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
@@ -23,10 +24,16 @@ const SECTION_ORDER: [&str; 4] = [
     "Improvements",
 ];
 
+// Dated blocks up to and including this version predate the structural
+// rules and stay exempt; Unreleased and every newer dated block are checked.
+const HISTORICAL_CUTOFF: (u32, u32, u32) = (0, 8, 0);
+
 struct Block {
     title: String,
     body: String,
     subsections: Vec<(String, bool)>,
+    breaking_body: String,
+    has_dash_item: bool,
 }
 
 pub fn check_workspace(root: &Path) -> Vec<String> {
@@ -59,71 +66,96 @@ fn check_changelog(content: &str, root: &Path) -> Vec<String> {
         violations.push("CHANGELOG.md: `## Unreleased` must appear exactly once".to_owned());
     }
 
-    if let Some(unreleased) = blocks.first() {
-        check_block_structure(unreleased, true, &mut violations);
-    }
-    // The release gate also applies to the latest dated block; older blocks
-    // are historical record and stay exempt from structural rules.
-    if let Some(latest) = blocks.get(1) {
-        check_block_structure(latest, false, &mut violations);
+    for block in &blocks {
+        if block.title == "Unreleased" || is_newer_than_cutoff(&block.title) {
+            violations.extend(check_block_structure(block));
+        }
     }
     for block in &blocks {
-        check_links(&block.body, root, content, &mut violations);
+        violations.extend(check_links(&block.body, root, content));
     }
     violations
 }
 
-fn check_block_structure(block: &Block, ordered: bool, violations: &mut Vec<String>) {
-    if ordered {
-        let mut last_index: Option<usize> = None;
-        for (title, _) in &block.subsections {
-            match SECTION_ORDER.iter().position(|name| name == title) {
-                Some(index) => {
-                    if last_index.is_some_and(|last| index <= last) {
-                        violations.push(format!(
-                            "CHANGELOG.md: `## {}` subsections out of order at `{title}` (expected Breaking Changes, New Features, Bug Fixes, Improvements)",
-                            block.title
-                        ));
-                    }
-                    last_index = Some(index);
+fn is_newer_than_cutoff(title: &str) -> bool {
+    let version = title.trim_start_matches('v');
+    let mut parts = version.split(|ch: char| !ch.is_ascii_digit());
+    let parsed = (|| {
+        Some((
+            parts.next()?.parse::<u32>().ok()?,
+            parts.next()?.parse::<u32>().ok()?,
+            parts.next()?.parse::<u32>().ok()?,
+        ))
+    })();
+    parsed.is_some_and(|version| version > HISTORICAL_CUTOFF)
+}
+
+fn check_block_structure(block: &Block) -> Vec<String> {
+    let mut violations = Vec::new();
+    let mut last_index: Option<usize> = None;
+    for (title, _) in &block.subsections {
+        match SECTION_ORDER.iter().position(|name| name == title) {
+            Some(index) => {
+                if last_index.is_some_and(|last| index <= last) {
+                    violations.push(format!(
+                        "CHANGELOG.md: `## {}` subsections out of order at `{title}` (expected Breaking Changes, New Features, Bug Fixes, Improvements)",
+                        block.title
+                    ));
                 }
-                None => violations.push(format!(
-                    "CHANGELOG.md: `## {}` has unknown subsection `{title}`",
-                    block.title
-                )),
+                last_index = Some(index);
             }
+            None => violations.push(format!(
+                "CHANGELOG.md: `## {}` has unknown subsection `{title}`",
+                block.title
+            )),
         }
-        for (title, nonempty) in &block.subsections {
-            if !nonempty {
-                violations.push(format!(
-                    "CHANGELOG.md: `## {}` subsection `{title}` is empty",
-                    block.title
-                ));
-            }
+    }
+    for (title, nonempty) in &block.subsections {
+        if !nonempty {
+            violations.push(format!(
+                "CHANGELOG.md: `## {}` subsection `{title}` is empty",
+                block.title
+            ));
         }
+    }
+    if block.has_dash_item {
+        violations.push(format!(
+            "CHANGELOG.md: `## {}` uses `-` list items; use `*` bullets",
+            block.title
+        ));
     }
     if block
         .subsections
         .iter()
         .any(|(title, _)| title == "Breaking Changes")
-        && !block_links_migration(&block.body)
+        && !breaking_body_links_migration(&block.breaking_body)
     {
         violations.push(format!(
-            "CHANGELOG.md: `## {}` has Breaking Changes but no link to a migration guide",
+            "CHANGELOG.md: `## {}` Breaking Changes has no relative link to a migration guide under `scopedb-client/docs/`",
             block.title
         ));
     }
+    violations
 }
 
-fn block_links_migration(body: &str) -> bool {
+fn breaking_body_links_migration(body: &str) -> bool {
     link_destinations(body).iter().any(|dest| {
+        if dest.starts_with("http://")
+            || dest.starts_with("https://")
+            || dest.starts_with("mailto:")
+        {
+            return false;
+        }
         let path = dest.split('#').next().unwrap_or(dest);
-        let name = path.rsplit('/').next().unwrap_or(path);
-        name.starts_with("migration-") && name.ends_with(".md")
+        let Some(rest) = path.strip_prefix("scopedb-client/docs/") else {
+            return false;
+        };
+        rest.starts_with("migration-") && rest.ends_with(".md") && !rest.contains('/')
     })
 }
 
-fn check_links(body: &str, root: &Path, self_content: &str, violations: &mut Vec<String>) {
+fn check_links(body: &str, root: &Path, self_content: &str) -> Vec<String> {
+    let mut violations = Vec::new();
     for dest in link_destinations(body) {
         if dest.is_empty()
             || dest.starts_with("http://")
@@ -154,14 +186,22 @@ fn check_links(body: &str, root: &Path, self_content: &str, violations: &mut Vec
         if let Some(anchor) = anchor
             && !anchor.is_empty()
             && target.extension().is_some_and(|ext| ext == "md")
-            && let Ok(target_content) = fs::read_to_string(&target)
-            && !heading_slugs(&target_content).contains(anchor)
         {
-            violations.push(format!(
-                "CHANGELOG.md: link `{dest}` has no matching heading in `{path}`"
-            ));
+            match fs::read_to_string(&target) {
+                Ok(target_content) => {
+                    if !heading_slugs(&target_content).contains(anchor) {
+                        violations.push(format!(
+                            "CHANGELOG.md: link `{dest}` has no matching heading in `{path}`"
+                        ));
+                    }
+                }
+                Err(err) => violations.push(format!(
+                    "CHANGELOG.md: link `{dest}` target `{path}` cannot be read: {err}"
+                )),
+            }
         }
     }
+    violations
 }
 
 fn check_migration_wiring(root: &Path) -> Vec<String> {
@@ -174,6 +214,7 @@ fn check_migration_wiring(root: &Path) -> Vec<String> {
             lib_rs.display()
         )];
     };
+    let migration_attrs = migration_module_attrs(&lib_content);
     let Ok(entries) = fs::read_dir(&docs_dir) else {
         return vec![format!(
             "{}: cannot read migration docs directory",
@@ -184,7 +225,7 @@ fn check_migration_wiring(root: &Path) -> Vec<String> {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with("migration-") && name.ends_with(".md") {
             let include = format!("include_str!(\"../docs/{name}\")");
-            if !lib_content.contains(&include) {
+            if !migration_attrs.contains(&include) {
                 violations.push(format!(
                     "scopedb-client/docs/{name}: not included by the migration module in scopedb-client/src/lib.rs"
                 ));
@@ -194,14 +235,54 @@ fn check_migration_wiring(root: &Path) -> Vec<String> {
     violations
 }
 
+// The `#[doc = include_str!(...)]` attributes immediately above
+// `pub mod migration`; comments or attributes elsewhere do not count.
+fn migration_module_attrs(lib_content: &str) -> String {
+    let lines: Vec<&str> = lib_content.lines().collect();
+    let Some(module_index) = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with("pub mod migration"))
+    else {
+        return String::new();
+    };
+    let mut attrs: Vec<&str> = Vec::new();
+    for line in lines[..module_index].iter().rev() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("#[") {
+            attrs.push(line);
+        } else if trimmed.is_empty() {
+            continue;
+        } else {
+            break;
+        }
+    }
+    attrs.concat()
+}
+
 fn split_blocks(content: &str) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
+    let mut fence: Option<String> = None;
     for line in content.lines() {
+        if let Some(marker) = fence_marker(line) {
+            match &fence {
+                None => fence = Some(marker),
+                Some(open) if marker.starts_with(open) => fence = None,
+                Some(_) => {}
+            }
+            push_body_line(&mut blocks, line);
+            continue;
+        }
+        if fence.is_some() {
+            push_body_line(&mut blocks, line);
+            continue;
+        }
         if let Some(title) = line.strip_prefix("## ") {
             blocks.push(Block {
                 title: title.trim().to_owned(),
                 body: String::new(),
                 subsections: Vec::new(),
+                breaking_body: String::new(),
+                has_dash_item: false,
             });
             continue;
         }
@@ -212,36 +293,196 @@ fn split_blocks(content: &str) -> Vec<Block> {
         block.body.push('\n');
         if let Some(title) = line.strip_prefix("### ") {
             block.subsections.push((title.trim().to_owned(), false));
-        } else if line.starts_with("* ")
-            && let Some((_, nonempty)) = block.subsections.last_mut()
-        {
-            *nonempty = true;
+        } else {
+            if line.starts_with("* ") {
+                mark_nonempty(block);
+            }
+            if line.starts_with("- ") {
+                mark_nonempty(block);
+                block.has_dash_item = true;
+            }
+            if block
+                .subsections
+                .last()
+                .is_some_and(|(title, _)| title == "Breaking Changes")
+            {
+                block.breaking_body.push_str(line);
+                block.breaking_body.push('\n');
+            }
         }
     }
     blocks
 }
 
+fn push_body_line(blocks: &mut [Block], line: &str) {
+    if let Some(block) = blocks.last_mut() {
+        block.body.push_str(line);
+        block.body.push('\n');
+        if block
+            .subsections
+            .last()
+            .is_some_and(|(title, _)| title == "Breaking Changes")
+        {
+            block.breaking_body.push_str(line);
+            block.breaking_body.push('\n');
+        }
+    }
+}
+
+fn mark_nonempty(block: &mut Block) {
+    if let Some((_, nonempty)) = block.subsections.last_mut() {
+        *nonempty = true;
+    }
+}
+
+fn fence_marker(line: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    for marker in ["```", "~~~"] {
+        if let Some(rest) = trimmed.strip_prefix(marker) {
+            let mut fence = marker.to_owned();
+            for ch in rest
+                .chars()
+                .take_while(|ch| *ch == marker.chars().next().unwrap())
+            {
+                fence.push(ch);
+            }
+            return Some(fence);
+        }
+    }
+    None
+}
+
 fn link_destinations(text: &str) -> Vec<String> {
+    let lines: Vec<String> = visible_lines(text)
+        .iter()
+        .map(|line| strip_inline_code(line))
+        .collect();
+    let mut definitions: HashMap<String, String> = HashMap::new();
+    for line in &lines {
+        if let Some((label, dest)) = reference_definition(line) {
+            definitions.insert(label, dest);
+        }
+    }
     let mut destinations = Vec::new();
-    let mut rest = text;
+    for line in &lines {
+        destinations.extend(inline_destinations(line));
+        destinations.extend(reference_destinations(line, &definitions));
+    }
+    destinations
+}
+
+fn visible_lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut fence: Option<String> = None;
+    for line in text.lines() {
+        if let Some(marker) = fence_marker(line) {
+            match &fence {
+                None => fence = Some(marker),
+                Some(open) if marker.starts_with(open) => fence = None,
+                Some(_) => {}
+            }
+            continue;
+        }
+        if fence.is_none() {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+fn strip_inline_code(line: &str) -> String {
+    let mut result = String::new();
+    let mut rest = line;
+    while let Some(start) = rest.find('`') {
+        result.push_str(&rest[..start]);
+        let run = rest[start..].chars().take_while(|ch| *ch == '`').count();
+        let closing = rest[start + run..].find(&"`".repeat(run));
+        match closing {
+            Some(end) => rest = &rest[start + run + end + run..],
+            None => {
+                rest = &rest[start + run..];
+                break;
+            }
+        }
+    }
+    result.push_str(rest);
+    result
+}
+
+fn reference_definition(line: &str) -> Option<(String, String)> {
+    let rest = line.trim_start().strip_prefix('[')?;
+    let (label, after) = rest.split_once("]:")?;
+    let dest = after.split_whitespace().next()?;
+    Some((label.to_owned(), dest.to_owned()))
+}
+
+fn inline_destinations(line: &str) -> Vec<String> {
+    let mut destinations = Vec::new();
+    let mut rest = line;
     while let Some(start) = rest.find("](") {
         rest = &rest[start + 2..];
-        if let Some(end) = rest.find(')') {
-            destinations.push(rest[..end].trim().to_owned());
+        if rest.starts_with('<')
+            && let Some(end) = rest.find('>')
+        {
+            destinations.push(rest[1..end].to_owned());
             rest = &rest[end + 1..];
-        } else {
-            break;
+            continue;
+        }
+        match rest.find(|ch: char| ch.is_whitespace() || ch == ')') {
+            Some(end) => {
+                destinations.push(rest[..end].to_owned());
+                rest = &rest[end..];
+            }
+            None => break,
         }
     }
     destinations
 }
 
+fn reference_destinations(line: &str, definitions: &HashMap<String, String>) -> Vec<String> {
+    let mut destinations = Vec::new();
+    let mut rest = line;
+    while let Some(start) = rest.find("][") {
+        let label_start = start + 2;
+        let Some(end) = rest[label_start..].find(']') else {
+            break;
+        };
+        let explicit = &rest[label_start..label_start + end];
+        let label = if explicit.is_empty() {
+            let text_start = rest[..start].rfind('[').map(|index| index + 1);
+            text_start.map_or("", |index| &rest[index..start])
+        } else {
+            explicit
+        };
+        if let Some(dest) = definitions.get(label) {
+            destinations.push(dest.clone());
+        }
+        rest = &rest[label_start + end + 1..];
+    }
+    destinations
+}
+
 fn heading_slugs(content: &str) -> HashSet<String> {
-    content
-        .lines()
-        .filter_map(|line| line.strip_prefix('#'))
-        .map(|heading| slug(heading.trim_matches('#').trim()))
-        .collect()
+    let mut slugs = HashSet::new();
+    let mut fence: Option<String> = None;
+    for line in content.lines() {
+        if let Some(marker) = fence_marker(line) {
+            match &fence {
+                None => fence = Some(marker),
+                Some(open) if marker.starts_with(open) => fence = None,
+                Some(_) => {}
+            }
+            continue;
+        }
+        if fence.is_some() {
+            continue;
+        }
+        let hashes = line.chars().take_while(|ch| *ch == '#').count();
+        if (1..=6).contains(&hashes) && line[hashes..].starts_with([' ', '\t']) {
+            slugs.insert(slug(line[hashes..].trim()));
+        }
+    }
+    slugs
 }
 
 fn slug(heading: &str) -> String {
@@ -274,6 +515,15 @@ mod tests {
 
     impl Fixture {
         fn new(changelog: &str, migration_files: &[&str], lib_rs: &str) -> Self {
+            Self::with_contents(changelog, migration_files, &[], lib_rs)
+        }
+
+        fn with_contents(
+            changelog: &str,
+            migration_files: &[&str],
+            migration_contents: &[&str],
+            lib_rs: &str,
+        ) -> Self {
             let id = COUNTER.fetch_add(1, Ordering::SeqCst);
             let root = std::env::temp_dir().join(format!(
                 "scopedb-changelog-lint-test-{}-{id}",
@@ -284,8 +534,12 @@ mod tests {
             fs::create_dir_all(&docs).unwrap();
             fs::create_dir_all(&src).unwrap();
             fs::write(root.join("CHANGELOG.md"), changelog).unwrap();
-            for name in migration_files {
-                fs::write(docs.join(name), "# Upgrade heading\n").unwrap();
+            for (index, name) in migration_files.iter().enumerate() {
+                let body = migration_contents
+                    .get(index)
+                    .copied()
+                    .unwrap_or("# Upgrade heading\n");
+                fs::write(docs.join(name), body).unwrap();
             }
             fs::write(src.join("lib.rs"), lib_rs).unwrap();
             Self { root }
@@ -306,6 +560,11 @@ mod tests {
         format!("#[doc = include_str!(\"../docs/{name}\")]")
     }
 
+    fn wiring(names: &[&str]) -> String {
+        let attrs: Vec<String> = names.iter().map(|name| include(name)).collect();
+        format!("{}\npub mod migration {{}}", attrs.join("\n"))
+    }
+
     #[test]
     fn valid_changelog_passes() {
         let changelog = "\
@@ -321,15 +580,11 @@ mod tests {
 ### Improvements\n\n\
 * Old improvement.\n\n\
 ### Bug Fixes\n\n\
-* Historical order is exempt.\n";
+* Historical order at the cutoff is exempt.\n";
         let fixture = Fixture::new(
             changelog,
             &["migration-0.8.md", "migration-0.9.md"],
-            &format!(
-                "{}\n{}",
-                include("migration-0.8.md"),
-                include("migration-0.9.md")
-            ),
+            &wiring(&["migration-0.8.md", "migration-0.9.md"]),
         );
         assert_eq!(fixture.violations(), Vec::<String>::new());
     }
@@ -370,7 +625,7 @@ mod tests {
         let fixture = Fixture::new(
             changelog,
             &["migration-0.9.md"],
-            &include("migration-0.9.md"),
+            &wiring(&["migration-0.9.md"]),
         );
         let violations = fixture.violations();
         assert!(
@@ -386,14 +641,39 @@ mod tests {
     }
 
     #[test]
-    fn breaking_without_migration_link_reported_in_unreleased_and_latest() {
+    fn inline_code_and_fenced_headings_do_not_create_links_or_anchors() {
+        let migration = "# Upgrade heading\n\n```rust\n# async fn example() {}\n```\n";
+        let changelog = "\
+## Unreleased\n\n\
+### Bug Fixes\n\n\
+* Regression sample `arr[0](x)` is not a link.\n\
+* See [bad anchor](scopedb-client/docs/migration-0.9.md#async-fn-example).\n";
+        let fixture = Fixture::with_contents(
+            changelog,
+            &["migration-0.9.md"],
+            &[migration],
+            &wiring(&["migration-0.9.md"]),
+        );
+        let violations = fixture.violations();
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(
+            violations[0].contains("no matching heading"),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
+    fn breaking_without_migration_link_reported_in_unreleased_and_newer_blocks() {
         let changelog = "\
 ## Unreleased\n\n\
 ### Breaking Changes\n\n\
 * Change the thing.\n\n\
+## v0.9.0 (2026-02-01)\n\n\
+### Breaking Changes\n\n\
+* Newer change.\n\n\
 ## v0.8.0 (2026-01-01)\n\n\
 ### Breaking Changes\n\n\
-* Old change.\n\n\
+* Cutoff change is exempt.\n\n\
 ## v0.7.0 (2025-01-01)\n\n\
 ### Breaking Changes\n\n\
 * Historical change without a guide predates the rule.\n";
@@ -402,7 +682,7 @@ mod tests {
         assert_eq!(
             violations
                 .iter()
-                .filter(|v| v.contains("no link to a migration guide"))
+                .filter(|v| v.contains("no relative link to a migration guide"))
                 .count(),
             2,
             "{violations:?}"
@@ -410,8 +690,85 @@ mod tests {
     }
 
     #[test]
+    fn migration_link_in_other_subsection_does_not_satisfy_breaking() {
+        let changelog = "\
+## Unreleased\n\n\
+### Breaking Changes\n\n\
+* Change the thing.\n\n\
+### New Features\n\n\
+* See [Upgrade from 0.8 to 0.9](scopedb-client/docs/migration-0.9.md).\n";
+        let fixture = Fixture::new(
+            changelog,
+            &["migration-0.9.md"],
+            &wiring(&["migration-0.9.md"]),
+        );
+        let violations = fixture.violations();
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("no relative link to a migration guide")),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
+    fn external_migration_url_does_not_satisfy_breaking() {
+        let changelog = "\
+## Unreleased\n\n\
+### Breaking Changes\n\n\
+* Change the thing. See [guide](https://example.com/scopedb-client/docs/migration-0.9.md).\n";
+        let fixture = Fixture::new(changelog, &[], "");
+        let violations = fixture.violations();
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("no relative link to a migration guide")),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
+    fn reference_link_satisfies_breaking() {
+        let changelog = "\
+## Unreleased\n\n\
+### Breaking Changes\n\n\
+* Change the thing. See [Upgrade guide][migration-0.9].\n\n\
+[migration-0.9]: scopedb-client/docs/migration-0.9.md#upgrade-heading\n";
+        let fixture = Fixture::new(
+            changelog,
+            &["migration-0.9.md"],
+            &wiring(&["migration-0.9.md"]),
+        );
+        assert_eq!(fixture.violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn newer_dated_block_structure_reported() {
+        let changelog = "\
+## Unreleased\n\n\
+## v0.9.0 (2026-02-01)\n\n\
+### Improvements\n\n\
+- Dash bullet.\n\n\
+### Bug Fixes\n";
+        let fixture = Fixture::new(changelog, &[], "");
+        let violations = fixture.violations();
+        assert!(
+            violations.iter().any(|v| v.contains("out of order")),
+            "{violations:?}"
+        );
+        assert!(
+            violations.iter().any(|v| v.contains("is empty")),
+            "{violations:?}"
+        );
+        assert!(
+            violations.iter().any(|v| v.contains("uses `-` list items")),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
     fn misplaced_unreleased_reported() {
-        let changelog = "## v0.8.0 (2026-01-01)\n\n### Bug Fixes\n\n* Fix.\n";
+        let changelog = "## v0.9.0 (2026-01-01)\n\n### Bug Fixes\n\n* Fix.\n\n## Unreleased\n\n### Improvements\n\n* Something.\n\n### Bug Fixes\n\n* Something else.\n";
         let fixture = Fixture::new(changelog, &[], "");
         let violations = fixture.violations();
         assert!(
@@ -420,12 +777,18 @@ mod tests {
                 .any(|v| v.contains("first `##` heading must be `## Unreleased`")),
             "{violations:?}"
         );
+        assert!(
+            violations.iter().any(|v| v.contains("out of order")),
+            "{violations:?}"
+        );
     }
 
     #[test]
     fn unwired_migration_file_reported() {
         let changelog = "## Unreleased\n";
-        let fixture = Fixture::new(changelog, &["migration-0.9.md"], "");
+        let commented =
+            "// #[doc = include_str!(\"../docs/migration-0.9.md\")]\npub mod migration {}";
+        let fixture = Fixture::new(changelog, &["migration-0.9.md"], commented);
         let violations = fixture.violations();
         assert!(
             violations.iter().any(|v| v.contains("not included")),

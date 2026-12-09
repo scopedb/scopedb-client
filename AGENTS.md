@@ -67,6 +67,6 @@ cargo x lint
 
 ## Changelog
 
-- Keep an `## Unreleased` section and dated `## vX.Y.Z (YYYY-MM-DD)` release headings. Preserve published version numbers and dates. Use `*` bullets and only nonempty sections, ordered as `Breaking Changes`, `New Features`, `Bug Fixes`, and `Improvements`. `cargo x lint` enforces the `## Unreleased` ordering and nonemptiness, relative-link targets and anchors, a migration-guide link in any `Breaking Changes` block (Unreleased and the latest dated block), and `lib.rs` inclusion of every migration guide; fix violations in the change that introduces them instead of relaxing the checker for historical sections.
+- Keep `## Unreleased` first and cut dated `## vX.Y.Z (YYYY-MM-DD)` headings at release; preserve published entries. `cargo x lint` enforces the changelog structure, link targets, migration links, and guide wiring for Unreleased and post-v0.8.0 blocks; fix violations in the change that introduces them.
 - Compare the final behavior with the latest published release. Describe user-visible outcomes, migration steps for breaking changes, and replacements for deprecated APIs. Include documentation or metadata changes only when they affect users; omit internal tests, refactors, CI maintenance, and unreleased intermediate changes.
 - Before adding a bug-fix entry, verify that the faulty behavior shipped in the latest release. If the affected API or behavior is itself unreleased, describe only its final contract in the relevant feature entry and omit the development-only correction.
