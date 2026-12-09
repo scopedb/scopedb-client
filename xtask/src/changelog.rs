@@ -358,8 +358,8 @@ fn visible_lines(text: &str) -> Vec<&str> {
                 }
             }
             Some((ch, len)) => {
-                if let Some((mch, mlen, rest)) = marker
-                    && mch == ch
+                if let Some((marker_ch, mlen, rest)) = marker
+                    && marker_ch == ch
                     && mlen >= len
                     && rest.trim().is_empty()
                 {
