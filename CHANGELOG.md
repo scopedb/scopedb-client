@@ -7,7 +7,7 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 ### Breaking Changes
 
 * Split `ErrorKind::ConditionNotMatch` (HTTP `412 precondition_failed`) from `ErrorKind::Conflict` (HTTP `409 conflict`) so callers can distinguish optimistic-concurrency version mismatches from server-side state conflicts directly via `Error::kind()`.
-* Remove `Table::drop()`, which relied on legacy `DROP TABLE` SQL statements disabled by default in ScopeDB 0.7+. Use `table.catalog().delete(CatalogOptions { allow_destructive: true, ..Default::default() })` instead.
+* Remove `Table::drop()`, which relied on legacy `DROP TABLE` SQL statements disabled by default on modern ScopeDB servers. Use `table.catalog().delete(CatalogOptions { allow_destructive: true, ..Default::default() })` instead.
 * Require the modern `{"error": {"code", "message", "details?"}}` HTTP error envelope and remove legacy `AppendRowError`, `AppendErrorDetails::row_errors`, and `AppendErrorDetails::row_errors_truncated`.
 * Remove legacy `"log"` string shorthand compatibility in `CatalogColumnIndex` deserialization; omit `analyzer` or pass `null`/`{}` for the default analyzer, or `{"patterns": [...]}` for custom patterns.
 * Remove legacy full-snapshot decoding from `StatementHandle::cancel()`; call `StatementHandle::refresh()` or `StatementHandle::wait()` after cancellation to fetch full terminal details.
