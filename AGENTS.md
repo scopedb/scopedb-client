@@ -63,7 +63,7 @@ cargo x lint
 
 - Prepare version changes in a PR: update `scopedb-client/Cargo.toml`, refresh `Cargo.lock`, and update `CHANGELOG.md` and affected user documentation before merging into `main`.
 - Release tags use `vX.Y.Z` and must match the crate version. Preserve published versions and tags; do not move an existing release tag to another commit.
-- After the release workflow succeeds, verify the crates.io version, docs.rs build, and a fresh consumer project. The workflow publishes to crates.io first, then creates the GitHub release from the matching changelog entry and marks it Latest unless a higher stable version already exists (for example, a backport patch on an older line).
+- This library does not create GitHub Releases; the release workflow only publishes to crates.io, and the dated changelog entry at the release tag is the release notes. After the release workflow succeeds, verify the crates.io version, docs.rs build, and a fresh consumer project.
 
 ## Changelog
 
