@@ -18,16 +18,19 @@ These examples run against a reachable ScopeDB endpoint without modifying data.
 
 Write examples require `SCOPEDB_TABLE` to name an existing disposable table.
 
-The append, stream, telemetry, and file import examples share this schema:
+The append, stream, telemetry, and file import examples share this table definition (create it with `scope catalog apply` or [`Catalog::table`](https://docs.rs/scopedb-client)):
 
-```sql
-CREATE TABLE public.sdk_example_events (
-  id int,
-  event_id string,
-  occurred_at timestamp,
-  name string,
-  attributes object
-);
+```json
+{
+  "name": "sdk_example_events",
+  "columns": [
+    { "name": "id", "data_type": "int" },
+    { "name": "event_id", "data_type": "string" },
+    { "name": "occurred_at", "data_type": "timestamp" },
+    { "name": "name", "data_type": "string" },
+    { "name": "attributes", "data_type": "object" }
+  ]
+}
 ```
 
 Configuration comes from:

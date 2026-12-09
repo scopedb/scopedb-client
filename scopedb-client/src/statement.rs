@@ -253,8 +253,10 @@ impl StatementHandle {
     /// Requests cancellation and returns the terminal [`StatementCancelResult`].
     ///
     /// The result reports whether execution was cancelled, finished, or failed. A known
-    /// terminal outcome is returned without a request. When the server includes a full
-    /// terminal snapshot, it is cached for [`refresh`](Self::refresh) and [`wait`](Self::wait).
+    /// terminal outcome is returned without a request. The cancel response contains only
+    /// that outcome and leaves any existing snapshot unchanged, so
+    /// [`refresh`](Self::refresh) or [`wait`](Self::wait) fetches the full snapshot when one
+    /// is needed.
     pub async fn cancel(&mut self) -> Result<StatementCancelResult, Error> {
         let status = match &self.snapshot {
             Some(StatementStatus::Finished(_)) => Some(StatementCancelStatus::Finished),
@@ -277,16 +279,12 @@ impl StatementHandle {
         if let Some(result) = &self.cancel_result {
             return Ok(result.clone());
         }
-        let (result, full_status) = self
+        let result = self
             .client
             .cancel_statement(&self.statement_id)
             .await
             .map_err(|error| error.set_statement_id(self.statement_id.clone()))?;
-        if let Some(status) = full_status {
-            self.snapshot = Some(status);
-        } else {
-            self.cancel_result = Some(result.clone());
-        }
+        self.cancel_result = Some(result.clone());
         Ok(result)
     }
 

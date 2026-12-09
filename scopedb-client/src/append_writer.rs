@@ -88,8 +88,9 @@ impl AppendWriterBuilder {
         self
     }
 
-    /// Sets the maximum retry delay, capping exponential backoff and `Retry-After` headers (default
-    /// 5 s).
+    /// Sets the maximum retry delay for exponential backoff (default 5 s).
+    ///
+    /// A server `Retry-After` delay is treated as a floor and may exceed this maximum.
     pub fn max_backoff(mut self, delay: Duration) -> Self {
         self.options.retry.max_backoff = delay;
         self
@@ -230,9 +231,8 @@ impl AppendRequestResult {
         self.retries
     }
 
-    /// Maps a zero-based [`AppendRowError::row_index`](crate::AppendRowError::row_index) from this
-    /// batch to its index in the original input slice. Returns `None` for indexes outside this
-    /// batch.
+    /// Maps a zero-based row offset within this batch to its index in the original input slice.
+    /// Returns `None` for indexes outside this batch.
     pub fn input_index(&self, row_index: u64) -> Option<usize> {
         let index = self
             .input_range

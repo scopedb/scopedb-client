@@ -97,16 +97,17 @@ pub use self::client::Client;
 pub use self::client::ClientBuilder;
 
 mod error;
+pub use self::error::DiagnosticAnnotation;
 pub use self::error::Error;
 pub use self::error::ErrorKind;
 pub use self::error::ErrorOperation;
+pub use self::error::StatementTimeoutDetails;
 pub use self::error::WriteErrorDetails;
 pub use self::error::WriteErrorReason;
 
 mod protocol;
 pub use self::protocol::AppendErrorDetails;
 pub use self::protocol::AppendOutcome;
-pub use self::protocol::AppendRowError;
 pub use self::protocol::AppendRowsResult;
 pub use self::protocol::DataType;
 pub use self::protocol::StatementCancelResult;

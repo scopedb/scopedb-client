@@ -43,7 +43,9 @@ pub enum ErrorKind {
     PermissionDenied,
     /// Referenced resource or statement execution does not exist.
     NotFound,
-    /// Version precondition or concurrent state conflict.
+    /// Caller-supplied precondition (such as `expected_version` / `If-Match`) failed.
+    ConditionNotMatch,
+    /// Server-side concurrent state conflict (for example, table schema changed during ingest).
     Conflict,
     /// Request rate or local admission buffer limit reached.
     RateLimited,
@@ -85,7 +87,7 @@ pub enum ErrorOperation {
     Shutdown,
     /// Submitting a [`Statement`](crate::Statement).
     SubmitStatement,
-    /// Executing a statement to completion (`query`, `execute`, or `Table::drop`).
+    /// Executing a statement to completion (`query` or `execute`).
     ExecuteStatement,
     /// Refreshing a [`StatementHandle`](crate::StatementHandle).
     RefreshStatement,
@@ -113,6 +115,7 @@ impl ErrorKind {
             Self::Unauthenticated => "unauthenticated",
             Self::PermissionDenied => "permission_denied",
             Self::NotFound => "not_found",
+            Self::ConditionNotMatch => "condition_not_match",
             Self::Conflict => "conflict",
             Self::RateLimited => "rate_limited",
             Self::Unavailable => "unavailable",
@@ -131,7 +134,8 @@ impl ErrorKind {
             401 => Self::Unauthenticated,
             403 => Self::PermissionDenied,
             404 => Self::NotFound,
-            409 | 412 => Self::Conflict,
+            409 => Self::Conflict,
+            412 => Self::ConditionNotMatch,
             408 | 504 => Self::Timeout,
             429 => Self::RateLimited,
             500 => Self::Internal,
@@ -143,13 +147,15 @@ impl ErrorKind {
 
     pub(crate) fn from_statement_code(code: &str) -> Self {
         match code {
-            "bad_request" | "invalid_request" | "payload_too_large" => Self::InvalidInput,
-            "not_found" => Self::NotFound,
+            "bad_request" => Self::InvalidInput,
             "unauthorized" => Self::Unauthenticated,
-            "conflict" | "precondition_failed" => Self::Conflict,
+            "forbidden" => Self::PermissionDenied,
+            "not_found" => Self::NotFound,
+            "conflict" => Self::Conflict,
+            "precondition_failed" => Self::ConditionNotMatch,
             "too_many_requests" => Self::RateLimited,
-            "service_unavailable" | "unavailable" => Self::Unavailable,
-            "statement_timeout" | "request_timeout" | "timeout" => Self::Timeout,
+            "service_unavailable" => Self::Unavailable,
+            "statement_timeout" | "request_timeout" => Self::Timeout,
             _ => Self::Internal,
         }
     }
@@ -208,6 +214,28 @@ impl fmt::Display for WriteErrorReason {
             Self::Timeout => "timeout",
         })
     }
+}
+
+/// Structured timeout diagnostics parsed from a terminal `statement_timeout` failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StatementTimeoutDetails {
+    /// Server-enforced statement deadline.
+    pub timeout: Duration,
+    /// Adaptive estimated runtime when aborted before exhausting `timeout`.
+    pub estimated: Option<Duration>,
+}
+
+/// UTF-8 byte span annotation in a submitted ScopeQL statement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DiagnosticAnnotation {
+    /// Inclusive start byte offset in the submitted UTF-8 statement.
+    pub start: usize,
+    /// Exclusive end byte offset in the submitted UTF-8 statement.
+    pub end: usize,
+    /// Human-readable diagnostic message for this span.
+    pub message: String,
 }
 
 /// Client-side interruption details for an append request.
@@ -328,8 +356,7 @@ impl Error {
     /// Returns table-append failure details across all attempts of the failed request.
     ///
     /// `status` remains [`AppendOutcome::Ambiguous`] if any attempt had an ambiguous
-    /// outcome, even when a later attempt failed definitely. `row_errors`
-    /// come from the last failed response.
+    /// outcome, even when a later attempt failed definitely.
     pub fn append_details(&self) -> Option<&AppendErrorDetails> {
         match self.failure.as_deref() {
             Some(FailureDetails::Append { details, .. }) => Some(details),
@@ -379,6 +406,55 @@ impl Error {
         }
     }
 
+    /// Returns parsed timeout diagnostics when a statement terminated with `statement_timeout`.
+    ///
+    /// Returns `None` for non-timeout failures, client wait timeouts, or malformed server payloads.
+    pub fn statement_timeout(&self) -> Option<StatementTimeoutDetails> {
+        let statement = self.statement_details()?;
+        if statement.code != "statement_timeout" {
+            return None;
+        }
+        let obj = statement.details.as_ref()?.as_object()?;
+        let timeout = positive_seconds(obj.get("timeout_seconds")?)?;
+        let estimated = match obj.get("estimated_seconds") {
+            Some(value) => Some(positive_seconds(value)?),
+            None => None,
+        };
+        Some(StatementTimeoutDetails { timeout, estimated })
+    }
+
+    /// Returns validated UTF-8 byte-span annotations from structured statement error details.
+    pub fn diagnostic_annotations(&self) -> Option<Vec<DiagnosticAnnotation>> {
+        let items = self.details()?.get("annotations")?.as_array()?;
+        if items.is_empty() {
+            return None;
+        }
+        let mut annotations = Vec::with_capacity(items.len());
+        for item in items {
+            let obj = item.as_object()?;
+            let start = usize::try_from(obj.get("start")?.as_u64()?).ok()?;
+            let end = usize::try_from(obj.get("end")?.as_u64()?).ok()?;
+            if start > end {
+                return None;
+            }
+            let message = obj.get("message")?.as_str()?.to_string();
+            annotations.push(DiagnosticAnnotation {
+                start,
+                end,
+                message,
+            });
+        }
+        Some(annotations)
+    }
+
+    /// Returns whether the underlying failure condition is transient (advisory).
+    ///
+    /// A transient failure on an ambiguous mutation is not automatically safe to replay;
+    /// check [`is_retryable`](Self::is_retryable) before repeating the same call.
+    pub fn is_transient(&self) -> bool {
+        self.retry.transient
+    }
+
     /// Returns the underlying [`AppendTrySendError`] when converted into [`Error`].
     pub fn try_send_error(&self) -> Option<&AppendTrySendError> {
         match self.failure.as_deref() {
@@ -410,10 +486,6 @@ impl Error {
 
     /// Returns the input slice index of the row that failed local encoding in
     /// [`AppendWriter::write`](crate::AppendWriter::write).
-    ///
-    /// For server-side row validation errors, map
-    /// [`AppendRowError::row_index`](crate::AppendRowError::row_index)
-    /// with [`AppendRequestResult::input_index`](crate::AppendRequestResult::input_index).
     pub fn append_input_index(&self) -> Option<usize> {
         match self.progress.as_deref() {
             Some(AppendProgress::Write { input_index, .. }) => *input_index,
@@ -520,12 +592,12 @@ impl Error {
     }
 
     pub(crate) fn with_operation(mut self, operation: ErrorOperation) -> Self {
-        self.operation = operation;
+        if self.operation != operation {
+            let previous = self.operation.as_str().to_string();
+            self.diagnostics_mut().context.push(("called", previous));
+            self.operation = operation;
+        }
         self
-    }
-
-    pub(crate) fn is_transient(&self) -> bool {
-        self.retry.transient
     }
 
     pub(crate) fn with_transient_failure(mut self, transient: bool) -> Self {
@@ -805,4 +877,12 @@ impl std::error::Error for Error {
             .map(|source| source.as_ref() as _)
             .or_else(|| self.try_send_error().and_then(std::error::Error::source))
     }
+}
+
+fn positive_seconds(value: &serde_json::Value) -> Option<Duration> {
+    let seconds = value.as_f64()?;
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return None;
+    }
+    Duration::try_from_secs_f64(seconds).ok()
 }

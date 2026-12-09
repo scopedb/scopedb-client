@@ -67,15 +67,6 @@ impl Table {
         .join(".")
     }
 
-    /// Executes `DROP TABLE` for this table.
-    pub async fn drop(&self) -> Result<(), Error> {
-        self.client
-            .statement(format!("DROP TABLE {}", self.identifier()))
-            .execute()
-            .await
-            .map(|_| ())
-    }
-
     /// Appends newline-delimited JSON rows to an existing table in one HTTP attempt.
     ///
     /// Each non-empty line must be a JSON object matching the table schema, up to
