@@ -20,6 +20,8 @@ use clap::Subcommand;
 use semver::Version;
 use serde::Deserialize;
 
+mod changelog;
+
 const PACKAGE_NAME: &str = "scopedb-client";
 
 #[derive(Parser)]
@@ -126,6 +128,7 @@ impl CommandLint {
         run_command(make_taplo_cmd(self.fix));
         run_command(make_typos_cmd());
         run_command(make_hawkeye_cmd(self.fix));
+        run_changelog_lint();
         run_command(make_doc_cmd());
     }
 }
@@ -172,6 +175,20 @@ fn run_command(mut cmd: process::Command) {
     println!("{cmd:?}");
     let status = cmd.status().expect("failed to execute process");
     assert!(status.success(), "command failed: {status}");
+}
+
+fn run_changelog_lint() {
+    let root = std::path::PathBuf::from(env!("CARGO_WORKSPACE_DIR"));
+    let violations = changelog::check_workspace(&root);
+    for violation in &violations {
+        eprintln!("changelog lint: {violation}");
+    }
+    assert!(
+        violations.is_empty(),
+        "changelog lint found {} violation(s)",
+        violations.len()
+    );
+    println!("changelog lint passed");
 }
 
 fn find_latest_release() -> Option<Version> {
