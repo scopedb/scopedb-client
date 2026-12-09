@@ -14,7 +14,7 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 
 ### New Features
 
-* Add defensively validated optional error views `Error::statement_timeout()` (`StatementTimeoutDetails`, `StatementTimeoutCause`) and `Error::diagnostic_annotations()` (`DiagnosticAnnotation`), plus advisory `Error::is_transient()`.
+* Add defensively validated optional error views `Error::statement_timeout()` (`StatementTimeoutDetails`) and `Error::diagnostic_annotations()` (`DiagnosticAnnotation`), plus advisory `Error::is_transient()`.
 
 ### Improvements
 

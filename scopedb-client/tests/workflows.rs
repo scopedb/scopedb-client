@@ -32,7 +32,6 @@ use scopedb_client::ErrorKind;
 use scopedb_client::ErrorOperation;
 use scopedb_client::StatementCancelStatus;
 use scopedb_client::StatementStatus;
-use scopedb_client::StatementTimeoutCause;
 use scopedb_client::TableStats;
 use scopedb_client::Value;
 use scopedb_client::WriteErrorReason;
@@ -1677,14 +1676,13 @@ async fn statement_timeout_and_annotations_parse_defensively() {
             "message": "statement is estimated to exceed its timeout",
             "details": {
                 "timeout_seconds": 30.0,
-                "estimated_seconds": 120.5,
-                "cause": "estimated"
+                "estimated_seconds": 120.5
             }
         })),
         failed_reply(json!({
             "code": "statement_timeout",
             "message": "statement timed out",
-            "details": { "timeout_seconds": 10.0, "cause": "queued" }
+            "details": { "timeout_seconds": 10.0 }
         })),
         failed_reply(json!({
             "code": "bad_request",
@@ -1714,13 +1712,11 @@ async fn statement_timeout_and_annotations_parse_defensively() {
     let timeout = estimated.statement_timeout().unwrap();
     assert_eq!(timeout.timeout, Duration::from_secs(30));
     assert_eq!(timeout.estimated, Some(Duration::from_millis(120_500)));
-    assert_eq!(timeout.cause, StatementTimeoutCause::EstimatedExceeded);
 
-    let queued = server.client().query("SELECT 1").await.unwrap_err();
-    let timeout = queued.statement_timeout().unwrap();
+    let elapsed = server.client().query("SELECT 1").await.unwrap_err();
+    let timeout = elapsed.statement_timeout().unwrap();
     assert_eq!(timeout.timeout, Duration::from_secs(10));
     assert_eq!(timeout.estimated, None);
-    assert_eq!(timeout.cause, StatementTimeoutCause::Queued);
 
     let syntax = server.client().query("SELECT oops").await.unwrap_err();
     assert_eq!(syntax.kind(), ErrorKind::InvalidInput);

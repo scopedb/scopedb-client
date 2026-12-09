@@ -101,7 +101,6 @@ pub use self::error::DiagnosticAnnotation;
 pub use self::error::Error;
 pub use self::error::ErrorKind;
 pub use self::error::ErrorOperation;
-pub use self::error::StatementTimeoutCause;
 pub use self::error::StatementTimeoutDetails;
 pub use self::error::WriteErrorDetails;
 pub use self::error::WriteErrorReason;

@@ -216,20 +216,6 @@ impl fmt::Display for WriteErrorReason {
     }
 }
 
-/// Reason a statement terminated with `statement_timeout`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum StatementTimeoutCause {
-    /// Expired while waiting in the pending queue before execution started.
-    Queued,
-    /// Deadline expired after a worker claimed the statement for execution.
-    Running,
-    /// Aborted early because the adaptive execution estimate exceeded the timeout.
-    EstimatedExceeded,
-    /// Server omitted or returned an unrecognized timeout cause.
-    Unknown,
-}
-
 /// Structured timeout diagnostics parsed from a terminal `statement_timeout` failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -238,8 +224,6 @@ pub struct StatementTimeoutDetails {
     pub timeout: Duration,
     /// Adaptive estimated runtime when aborted before exhausting `timeout`.
     pub estimated: Option<Duration>,
-    /// Classified reason the statement timed out.
-    pub cause: StatementTimeoutCause,
 }
 
 /// UTF-8 byte span annotation in a submitted ScopeQL statement.
@@ -436,19 +420,7 @@ impl Error {
             Some(value) => Some(positive_seconds(value)?),
             None => None,
         };
-        let cause = match obj.get("cause").and_then(serde_json::Value::as_str) {
-            Some("queued") => StatementTimeoutCause::Queued,
-            Some("running") => StatementTimeoutCause::Running,
-            Some("estimated") => StatementTimeoutCause::EstimatedExceeded,
-            Some(_) => StatementTimeoutCause::Unknown,
-            None if estimated.is_some() => StatementTimeoutCause::EstimatedExceeded,
-            None => StatementTimeoutCause::Unknown,
-        };
-        Some(StatementTimeoutDetails {
-            timeout,
-            estimated,
-            cause,
-        })
+        Some(StatementTimeoutDetails { timeout, estimated })
     }
 
     /// Returns validated UTF-8 byte-span annotations from structured statement error details.
