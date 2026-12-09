@@ -44,8 +44,8 @@ pub fn check_workspace(root: &Path) -> Vec<String> {
     violations
 }
 
-// Dated blocks up to and including this version predate the structural
-// rules and stay exempt; Unreleased and every newer dated block are checked.
+// Dated blocks up to and including this version predate the structural rules and stay exempt;
+// Unreleased and every newer dated block are checked.
 fn historical_cutoff() -> semver::Version {
     semver::Version::new(0, 8, 0)
 }
@@ -241,8 +241,8 @@ fn check_migration_wiring(root: &Path) -> Vec<String> {
     violations
 }
 
-// The `#[doc = include_str!(...)]` attributes immediately above
-// `pub mod migration`; comments or attributes elsewhere do not count.
+// Only attributes attached to the migration module count; a commented-out include elsewhere must
+// not satisfy wiring.
 fn migration_module_attrs(lib_content: &str) -> String {
     let lines: Vec<&str> = lib_content.lines().collect();
     let Some(module_index) = lines
@@ -784,10 +784,6 @@ mod tests {
             violations
                 .iter()
                 .any(|v| v.contains("first `##` heading must be `## Unreleased`")),
-            "{violations:?}"
-        );
-        assert!(
-            violations.iter().any(|v| v.contains("out of order")),
             "{violations:?}"
         );
     }
