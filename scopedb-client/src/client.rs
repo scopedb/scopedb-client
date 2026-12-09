@@ -25,7 +25,6 @@ use reqwest::header::CONTENT_TYPE;
 use reqwest::header::HeaderValue;
 use serde::Serialize;
 use url::Url;
-use uuid::Uuid;
 
 use crate::AppendErrorDetails;
 use crate::AppendOutcome;
@@ -52,6 +51,7 @@ use crate::protocol::decode_cancel_response;
 use crate::protocol::decode_statement_chunk_response;
 use crate::protocol::decode_statement_response;
 
+const CLIENT_HEADER_VALUE: &str = concat!("scopedb-client/", env!("CARGO_PKG_VERSION"));
 const JSON_CONTENT_ENCODING: &str = "zstd";
 const UNCOMPRESSED_CONTENT_LENGTH: &str = "X-ScopeDB-Uncompressed-Content-Length";
 const ZSTD_COMPRESSION_LEVEL: i32 = 3;
@@ -254,8 +254,8 @@ impl Client {
     }
 
     /// Returns a [`StatementHandle`] for an existing `statement_id` without making a request.
-    pub fn statement_handle(&self, statement_id: Uuid) -> StatementHandle {
-        StatementHandle::new(self.clone(), statement_id)
+    pub fn statement_handle(&self, statement_id: impl Into<String>) -> StatementHandle {
+        StatementHandle::new(self.clone(), statement_id.into())
     }
 
     /// Selects `table` in the default `scopedb.public` namespace.
@@ -415,7 +415,7 @@ impl Client {
     #[fastrace::trace]
     pub(crate) async fn fetch_statement(
         &self,
-        statement_id: Uuid,
+        statement_id: &str,
     ) -> Result<StatementStatus, Error> {
         let path = format!("v1/statements/{statement_id}");
         let url = self.make_url(&path)?;
@@ -432,7 +432,7 @@ impl Client {
                         ErrorKind::Unavailable
                     },
                     ErrorOperation::RefreshStatement,
-                    format!("failed to fetch statement: {statement_id:?}"),
+                    format!("failed to fetch statement: {statement_id}"),
                 )
                 .set_source(err)
                 .with_transient_failure(true)
@@ -468,7 +468,7 @@ impl Client {
         for (index, chunk) in manifest.chunks.iter().enumerate() {
             rows.extend(
                 self.fetch_statement_chunk(
-                    manifest.statement_id,
+                    &manifest.statement_id,
                     index,
                     chunk.num_rows,
                     manifest.metadata.fields.len(),
@@ -478,7 +478,7 @@ impl Client {
         }
         Ok(StatementStatus::Finished(
             StatementStatusFinished::from_parts(
-                manifest.statement_id,
+                manifest.statement_id.clone(),
                 manifest.created_at,
                 manifest.progress.clone(),
                 StatementResultSet {
@@ -491,7 +491,7 @@ impl Client {
 
     async fn fetch_statement_chunk(
         &self,
-        statement_id: Uuid,
+        statement_id: &str,
         chunk_index: usize,
         expected_rows: usize,
         expected_cols: usize,
@@ -523,7 +523,7 @@ impl Client {
     #[fastrace::trace]
     pub(crate) async fn cancel_statement(
         &self,
-        statement_id: Uuid,
+        statement_id: &str,
     ) -> Result<(StatementCancelResult, Option<StatementStatus>), Error> {
         let path = format!("v1/statements/{statement_id}/cancel");
         let url = self.make_url(&path)?;
@@ -540,7 +540,7 @@ impl Client {
                         ErrorKind::Unavailable
                     },
                     ErrorOperation::CancelStatement,
-                    format!("failed to cancel statement: {statement_id:?}"),
+                    format!("failed to cancel statement: {statement_id}"),
                 )
                 .set_source(err)
                 .with_transient_failure(true)
@@ -590,7 +590,7 @@ impl Client {
         let request = self
             .client
             .request(method, url)
-            .header("X-ScopeDB-Client", "scopedb-client");
+            .header("X-ScopeDB-Client", CLIENT_HEADER_VALUE);
         if let Some(authorization) = &self.authorization {
             request.header(AUTHORIZATION, authorization.clone())
         } else {

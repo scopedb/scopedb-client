@@ -1,6 +1,6 @@
 # HTTP protocol
 
-All requests identify the client through `X-ScopeDB-Client: scopedb-client`. An optional API key is sent as a Bearer token.
+All requests identify the SDK and its crate version through `X-ScopeDB-Client: scopedb-client/<version>`. An optional API key is sent as a Bearer token.
 
 ## Declarative Catalog
 
@@ -23,6 +23,20 @@ PUT replaces the selected subtree, including all its children. Omitted collectio
 Definitions include databases, schemas, tables, views, comments, computed-column `expression`, explicit column `indexes` (including `search` indexes with optional `CatalogSearchAnalyzer` `patterns`), partitioning, clustering, `distinct`, and `retention_days`. Storage is accepted on creation and omitted from exports. Typed definitions reject unknown fields at every modeled level. `raw()` reads and applies `serde_json::Value` to retain unknown fields and arbitrary-precision JSON numbers.
 
 Mutations use the client's `write_timeout` and never retry automatically. `Error::catalog_outcome()` distinguishes a known `CatalogMutationOutcome::Rejected` from `Unknown`, which requires reading the current definition before replaying. Transport interruptions, malformed responses, and gateway or timeout responses leave the outcome unknown, even when an intermediary supplies an error code. Original server codes and diagnostics remain available; client-side uncertainty does not synthesize a server code. Reads, dry runs, and local validation failures have no mutation outcome.
+
+## Table statistics
+
+```text
+GET /v1/catalog/databases/{database}/schemas/{schema}/tables/{table}/stats
+```
+
+`Table::stats()` reads the row count and storage sizes for the selected table. A successful HTTP 200 response contains all three counters.
+
+```json
+{ "num_rows": 42, "compressed_bytes": 512, "uncompressed_bytes": 2048 }
+```
+
+Each counter accepts a non-negative 64-bit signed integer or JSON null. The SDK returns zero for each null counter. A missing or invalid counter produces `ErrorKind::InvalidResponse`.
 
 ## Table ingest
 
@@ -92,7 +106,7 @@ A submission request is:
 }
 ```
 
-The server assigns `statement_id` when accepting a submission and returns HTTP 202 for `pending` or `running` executions and HTTP 200 for terminal executions. `StatementHandle::statement_id()` and post-submission failures expose that server-assigned identifier through `Error::statement_id()` so callers can inspect or resume waiting on the execution with `Client::statement_handle()`. Failed submissions before a snapshot is received leave `Error::statement_id()` as `None`; only validated HTTP 429 admission refusals are classified as retryable, while 5xx, timeouts, and interrupted responses leave acceptance uncertain. `with_max_elapsed(Duration)` sets the positive `timeout_seconds` deadline covering queueing, preparation, and execution; omitted values use server defaults.
+The server assigns `statement_id` when accepting a submission and returns HTTP 202 for `pending` or `running` executions and HTTP 200 for terminal executions. `StatementHandle::statement_id()` and post-submission failures expose that server-assigned identifier through `Error::statement_id()` so callers can inspect or resume waiting on the execution with `Client::statement_handle()`. The identifier is opaque, so pass it back unchanged. Failed submissions before a snapshot is received leave `Error::statement_id()` as `None`; only validated HTTP 429 admission refusals are classified as retryable, while 5xx, timeouts, and interrupted responses leave acceptance uncertain. `with_max_elapsed(Duration)` sets the positive `timeout_seconds` deadline covering queueing, preparation, and execution; omitted values use server defaults.
 
 `POST /v1/statements` and `GET /v1/statements/{statement_id}` return the full status family: `pending`, `running`, `finished`, `failed`, or `cancelled`. Each includes `statement_id`, `created_at`, and `progress` with `compute_seconds`. Finished responses contain `result_set`; failed responses contain `error: { code, message, details? }`. `POST /v1/statements/{statement_id}/cancel` returns HTTP 200 with `{ "statement_id": "...", "status": "cancelled" | "finished" | "failed" }` (or a full terminal status snapshot on older servers).
 

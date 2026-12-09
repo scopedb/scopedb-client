@@ -15,8 +15,6 @@
 use std::cmp;
 use std::time::Duration;
 
-use uuid::Uuid;
-
 use crate::Client;
 use crate::Error;
 use crate::ErrorKind;
@@ -77,10 +75,10 @@ impl Statement {
 
         let (statement_id, snapshot, pending_chunked) = match response {
             DecodedStatementResponse::Status(snapshot) => {
-                (snapshot.statement_id(), Some(snapshot), None)
+                (snapshot.statement_id().to_owned(), Some(snapshot), None)
             }
             DecodedStatementResponse::PendingChunked(manifest) => {
-                (manifest.statement_id, None, Some(manifest))
+                (manifest.statement_id.clone(), None, Some(manifest))
             }
         };
         Ok(StatementHandle {
@@ -139,7 +137,7 @@ impl Statement {
 #[derive(Debug)]
 pub struct StatementHandle {
     client: Client,
-    statement_id: Uuid,
+    statement_id: String,
     snapshot: Option<StatementStatus>,
     pending_chunked: Option<PendingChunkedFinished>,
     cancel_result: Option<StatementCancelResult>,
@@ -147,8 +145,8 @@ pub struct StatementHandle {
 
 impl StatementHandle {
     /// Returns the statement ID.
-    pub fn statement_id(&self) -> Uuid {
-        self.statement_id
+    pub fn statement_id(&self) -> &str {
+        &self.statement_id
     }
 
     /// Returns the most recently observed [`StatementStatus`], if any, without
@@ -176,9 +174,9 @@ impl StatementHandle {
         let status = if let Some(manifest) = self.pending_chunked.as_ref() {
             self.client.hydrate_chunked_statement(manifest).await
         } else {
-            self.client.fetch_statement(self.statement_id).await
+            self.client.fetch_statement(&self.statement_id).await
         }
-        .map_err(|error| error.set_statement_id(self.statement_id))?;
+        .map_err(|error| error.set_statement_id(self.statement_id.clone()))?;
         if status.is_terminated() {
             self.pending_chunked = None;
             self.cancel_result = None;
@@ -213,7 +211,7 @@ impl StatementHandle {
                 ErrorOperation::WaitStatement,
                 format!("statement {} was cancelled", self.statement_id),
             )
-            .set_statement_id(self.statement_id));
+            .set_statement_id(self.statement_id.clone()));
         }
 
         loop {
@@ -230,7 +228,7 @@ impl StatementHandle {
                             ErrorOperation::WaitStatement,
                             failed.error.message.clone(),
                         )
-                        .set_statement_id(self.statement_id)
+                        .set_statement_id(self.statement_id.clone())
                         .set_statement_details(failed.error.clone()));
                     }
                     StatementStatus::Cancelled(cancelled) => {
@@ -239,7 +237,7 @@ impl StatementHandle {
                             ErrorOperation::WaitStatement,
                             format!("statement {} was cancelled", cancelled.statement_id),
                         )
-                        .set_statement_id(self.statement_id));
+                        .set_statement_id(self.statement_id.clone()));
                     }
                     StatementStatus::Pending(..) | StatementStatus::Running(..) => {
                         tokio::time::sleep(delay).await;
@@ -266,13 +264,13 @@ impl StatementHandle {
         };
         if let Some(status) = status {
             return Ok(StatementCancelResult {
-                statement_id: self.statement_id,
+                statement_id: self.statement_id.clone(),
                 status,
             });
         }
         if self.pending_chunked.is_some() {
             return Ok(StatementCancelResult {
-                statement_id: self.statement_id,
+                statement_id: self.statement_id.clone(),
                 status: StatementCancelStatus::Finished,
             });
         }
@@ -281,9 +279,9 @@ impl StatementHandle {
         }
         let (result, full_status) = self
             .client
-            .cancel_statement(self.statement_id)
+            .cancel_statement(&self.statement_id)
             .await
-            .map_err(|error| error.set_statement_id(self.statement_id))?;
+            .map_err(|error| error.set_statement_id(self.statement_id.clone()))?;
         if let Some(status) = full_status {
             self.snapshot = Some(status);
         } else {
@@ -292,7 +290,7 @@ impl StatementHandle {
         Ok(result)
     }
 
-    pub(crate) fn new(client: Client, statement_id: Uuid) -> Self {
+    pub(crate) fn new(client: Client, statement_id: String) -> Self {
         Self {
             client,
             statement_id,

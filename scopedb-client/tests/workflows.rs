@@ -32,6 +32,7 @@ use scopedb_client::ErrorKind;
 use scopedb_client::ErrorOperation;
 use scopedb_client::StatementCancelStatus;
 use scopedb_client::StatementStatus;
+use scopedb_client::TableStats;
 use scopedb_client::Value;
 use scopedb_client::WriteErrorReason;
 use serde_json::json;
@@ -46,6 +47,7 @@ use crate::support::statement;
 mod support;
 
 const STATEMENT_ID: &str = "019b8341-f87c-7e47-a163-cbe62220cb71";
+const EXPECTED_CLIENT: &str = concat!("scopedb-client/", env!("CARGO_PKG_VERSION"));
 
 #[tokio::test]
 async fn selected_table_is_shared_by_all_write_modes() {
@@ -75,6 +77,7 @@ async fn selected_table_is_shared_by_all_write_modes() {
             "/proxy/v1/catalog/databases/analytics/schemas/logs/tables/events%2F2026/ingest"
         );
         assert_eq!(request.headers["authorization"], "Bearer test-key");
+        assert_eq!(request.headers["x-scopedb-client"], EXPECTED_CLIENT);
         assert_eq!(request.headers["content-encoding"], "zstd");
     }
 }
@@ -282,6 +285,9 @@ async fn submitted_query_returns_typed_rows() {
         requests[1].target,
         format!("/proxy/v1/statements/{STATEMENT_ID}")
     );
+    for request in requests {
+        assert_eq!(request.headers["x-scopedb-client"], EXPECTED_CLIENT);
+    }
 }
 
 #[tokio::test]
@@ -545,14 +551,13 @@ async fn statement_poll_rejects_chunk_manifest_for_another_execution() {
     let foreign_id = json!("00000000-0000-0000-0000-000000000000");
     let mut manifest = chunked_result(&[1], 1);
     manifest["statement_id"] = foreign_id.clone();
-    let id = STATEMENT_ID.parse().unwrap();
     for response in [finished(foreign_id), manifest] {
         let mut server = statement_replies(vec![Reply::json(200, response)]).await;
-        let mut handle = server.client().statement_handle(id);
+        let mut handle = server.client().statement_handle(STATEMENT_ID);
         let error = handle.refresh().await.unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidResponse);
         assert_eq!(error.operation(), ErrorOperation::RefreshStatement);
-        assert_eq!(error.statement_id(), Some(id));
+        assert_eq!(error.statement_id(), Some(STATEMENT_ID));
         assert_eq!(
             error.message(),
             "statement response ID does not match handle"
@@ -615,19 +620,18 @@ async fn statement_chunk_failures_retry_reads_and_preserve_execution_identity() 
             let mut server = statement_replies(replies).await;
             let client = server.client();
             let query = client.statement("SELECT label FROM events");
-            let id = STATEMENT_ID.parse().unwrap();
             let mut handle = if execute {
                 let error = query.execute().await.unwrap_err();
                 assert_eq!(error.operation(), ErrorOperation::ExecuteStatement);
                 assert!(!error.is_retryable());
-                assert_eq!(error.statement_id(), Some(id));
+                assert_eq!(error.statement_id(), Some(STATEMENT_ID));
                 client.statement_handle(error.statement_id().unwrap())
             } else {
                 let mut handle = query.submit().await.unwrap();
                 let error = handle.wait().await.unwrap_err();
                 assert_eq!(error.operation(), ErrorOperation::WaitStatement);
                 assert!(error.is_retryable());
-                assert_eq!(error.statement_id(), Some(id));
+                assert_eq!(error.statement_id(), Some(STATEMENT_ID));
                 assert!(handle.snapshot().is_none());
                 handle
             };
@@ -777,7 +781,7 @@ async fn query_recovery_reads_the_original_execution() {
     assert!(!error.is_retryable());
     assert_eq!(error.retry_after(), Some(Duration::from_secs(1)));
     let id = error.statement_id().unwrap();
-    assert_eq!(id.to_string(), STATEMENT_ID);
+    assert_eq!(id, STATEMENT_ID);
     assert_eq!(
         client.statement_handle(id).wait().await.unwrap().num_rows(),
         2
@@ -793,8 +797,33 @@ async fn query_recovery_reads_the_original_execution() {
     assert!(
         requests[1..]
             .iter()
-            .all(|request| request.target.contains(&id.to_string()))
+            .all(|request| request.target.contains(id))
     );
+}
+
+#[tokio::test]
+async fn statement_ids_are_opaque() {
+    const STATEMENT_ID: &str = "statement-id-of-any-format";
+    let server = Server::start(|request| async move {
+        if request.method == "POST" {
+            return Some(Reply::json(202, statement(json!(STATEMENT_ID), "running")));
+        }
+        assert!(request.target.contains(STATEMENT_ID));
+        Some(Reply::json(200, finished(json!(STATEMENT_ID))))
+    })
+    .await;
+    let mut handle = server
+        .client()
+        .statement("SELECT id FROM events")
+        .submit()
+        .await
+        .unwrap();
+    assert_eq!(handle.statement_id(), STATEMENT_ID);
+    assert_eq!(
+        handle.statement_id(),
+        handle.snapshot().unwrap().statement_id()
+    );
+    assert_eq!(handle.wait().await.unwrap().num_rows(), 2);
 }
 
 #[tokio::test]
@@ -886,9 +915,7 @@ async fn slim_cancel_fetches_finished_results_or_failure_details_on_wait() {
             Some(Reply::json(200, full))
         })
         .await;
-        let mut handle = server
-            .client()
-            .statement_handle(STATEMENT_ID.parse().unwrap());
+        let mut handle = server.client().statement_handle(STATEMENT_ID);
         assert_eq!(handle.cancel().await.unwrap().status, expected);
         assert!(handle.snapshot().is_none());
         assert_eq!(server.received().len(), 1);
@@ -921,9 +948,7 @@ async fn full_cancel_response_caches_the_terminal_snapshot() {
             async move { Some(Reply::json(200, body)) }
         })
         .await;
-        let mut handle = server
-            .client()
-            .statement_handle(STATEMENT_ID.parse().unwrap());
+        let mut handle = server.client().statement_handle(STATEMENT_ID);
         let cancel = handle.cancel().await.unwrap();
         assert_eq!(cancel.status, expected);
         match expected {
@@ -961,16 +986,15 @@ async fn cancel_rejects_a_mismatched_statement_id() {
         ))
     })
     .await;
-    let id = STATEMENT_ID.parse().unwrap();
     let error = server
         .client()
-        .statement_handle(id)
+        .statement_handle(STATEMENT_ID)
         .cancel()
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidResponse);
     assert_eq!(error.operation(), ErrorOperation::CancelStatement);
-    assert_eq!(error.statement_id(), Some(id));
+    assert_eq!(error.statement_id(), Some(STATEMENT_ID));
 }
 
 #[tokio::test]
@@ -988,6 +1012,113 @@ async fn lost_submission_response_leaves_statement_id_unset_and_non_retryable() 
     let request = server.next().await;
     assert!(request.json().get("statement_id").is_none());
     assert!(server.received().is_empty());
+}
+
+#[tokio::test]
+async fn table_stats_reads_selected_table() {
+    let mut server = Server::start(|request| async move {
+        let body = if request.target.ends_with("/empty/stats") {
+            json!({"num_rows": null, "compressed_bytes": null, "uncompressed_bytes": null})
+        } else {
+            json!({"num_rows": 17, "compressed_bytes": 4096, "uncompressed_bytes": i64::MAX})
+        };
+        Some(Reply::json(200, body))
+    })
+    .await;
+    let client = server.client();
+    assert_eq!(
+        client.table("empty").stats().await.unwrap(),
+        TableStats::default()
+    );
+    let stats = client
+        .table("events%2026")
+        .with_database("archive/logs")
+        .with_schema("public v2")
+        .stats()
+        .await
+        .unwrap();
+    assert_eq!(
+        stats,
+        TableStats {
+            num_rows: 17,
+            compressed_bytes: 4096,
+            uncompressed_bytes: i64::MAX,
+        }
+    );
+    for target in [
+        "/proxy/v1/catalog/databases/scopedb/schemas/public/tables/empty/stats",
+        "/proxy/v1/catalog/databases/archive%2Flogs/schemas/public%20v2/tables/events%252026/stats",
+    ] {
+        let request = server.next().await;
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.target, target);
+        assert_eq!(request.headers["authorization"], "Bearer test-key");
+        assert_eq!(request.headers["x-scopedb-client"], EXPECTED_CLIENT);
+    }
+}
+
+#[tokio::test]
+async fn table_stats_rejects_invalid_responses() {
+    for (status, body) in [
+        (200, "{"),
+        (200, "[1,2,3]"),
+        (200, r#"{"num_rows":0,"compressed_bytes":0}"#),
+        (
+            200,
+            r#"{"num_rows":-1,"compressed_bytes":0,"uncompressed_bytes":0}"#,
+        ),
+        (
+            200,
+            r#"{"num_rows":0,"compressed_bytes":"2","uncompressed_bytes":0}"#,
+        ),
+        (
+            200,
+            r#"{"num_rows":0,"compressed_bytes":0,"uncompressed_bytes":1.5}"#,
+        ),
+        (
+            200,
+            r#"{"num_rows":9223372036854775808,"compressed_bytes":0,"uncompressed_bytes":0}"#,
+        ),
+        (
+            200,
+            r#"{"num_rows":0,"compressed_bytes":0,"uncompressed_bytes":0,"num_rows":1}"#,
+        ),
+        (
+            202,
+            r#"{"num_rows":1,"compressed_bytes":2,"uncompressed_bytes":3}"#,
+        ),
+    ] {
+        let server = Server::start(move |_| async move {
+            Some(Reply::raw(status, body).header("x-request-id", "stats-read"))
+        })
+        .await;
+        let error = server.client().table("events").stats().await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidResponse, "{body}");
+        assert_eq!(error.operation(), ErrorOperation::ReadCatalog);
+        assert_eq!(error.http_status().unwrap().as_u16(), status);
+        assert_eq!(error.request_id(), Some("stats-read"));
+    }
+}
+
+#[tokio::test]
+async fn table_stats_preserves_http_errors() {
+    for (status, code, kind) in [
+        (404, "not_found", ErrorKind::NotFound),
+        (403, "forbidden", ErrorKind::PermissionDenied),
+    ] {
+        let server = Server::start(move |_| async move {
+            Some(Reply::json(
+                status,
+                json!({"error": {"code": code, "message": "cannot read table"}}),
+            ))
+        })
+        .await;
+        let error = server.client().table("events").stats().await.unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert_eq!(error.operation(), ErrorOperation::ReadCatalog);
+        assert_eq!(error.http_status().unwrap().as_u16(), status);
+        assert_eq!(error.code(), Some(code));
+    }
 }
 
 #[tokio::test]
@@ -1168,7 +1299,11 @@ async fn catalog_updates_preserve_complete_definitions_and_versions() {
         .await
         .unwrap();
     assert!(deleted.after.is_none());
-    assert_eq!(server.received().len(), 6);
+    let requests = server.received();
+    assert_eq!(requests.len(), 6);
+    for request in requests {
+        assert_eq!(request.headers["x-scopedb-client"], EXPECTED_CLIENT);
+    }
 }
 
 #[tokio::test]

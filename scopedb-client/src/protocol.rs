@@ -21,7 +21,6 @@ use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
 use serde::Deserialize;
 use serde::Serialize;
-use uuid::Uuid;
 
 use crate::Error;
 use crate::ErrorKind;
@@ -202,7 +201,7 @@ pub struct ResultSetChunk {
 
 #[derive(Debug)]
 pub struct PendingChunkedFinished {
-    pub statement_id: Uuid,
+    pub statement_id: String,
     pub created_at: jiff::Timestamp,
     pub progress: StatementEstimatedProgress,
     pub metadata: ResultSetMetadata,
@@ -222,7 +221,7 @@ enum WireStatementStatus {
     Failed(StatementStatusFailed),
     Cancelled(StatementStatusCancelled),
     Finished {
-        statement_id: Uuid,
+        statement_id: String,
         created_at: jiff::Timestamp,
         progress: StatementEstimatedProgress,
         result_set: WireResultSet,
@@ -391,7 +390,7 @@ async fn decode_statement_body<T: serde::de::DeserializeOwned>(
 
 pub async fn decode_cancel_response(
     r: reqwest::Response,
-    statement_id: Uuid,
+    statement_id: &str,
 ) -> Result<(StatementCancelResult, Option<StatementStatus>), Error> {
     let operation = ErrorOperation::CancelStatement;
     let code = r.status();
@@ -575,7 +574,7 @@ pub enum StatementCancelStatus {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatementCancelResult {
-    pub statement_id: Uuid,
+    pub statement_id: String,
     pub status: StatementCancelStatus,
 }
 
@@ -599,7 +598,7 @@ pub enum StatementStatus {
 #[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatementStatusPending {
-    pub statement_id: Uuid,
+    pub statement_id: String,
     pub created_at: jiff::Timestamp,
     pub progress: StatementEstimatedProgress,
 }
@@ -608,7 +607,7 @@ pub struct StatementStatusPending {
 #[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatementStatusRunning {
-    pub statement_id: Uuid,
+    pub statement_id: String,
     pub created_at: jiff::Timestamp,
     pub progress: StatementEstimatedProgress,
 }
@@ -617,7 +616,7 @@ pub struct StatementStatusRunning {
 #[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatementStatusFinished {
-    pub statement_id: Uuid,
+    pub statement_id: String,
     pub created_at: jiff::Timestamp,
     pub progress: StatementEstimatedProgress,
 
@@ -631,7 +630,7 @@ impl StatementStatusFinished {
     }
 
     pub(crate) fn from_parts(
-        statement_id: Uuid,
+        statement_id: String,
         created_at: jiff::Timestamp,
         progress: StatementEstimatedProgress,
         result_set: StatementResultSet,
@@ -649,7 +648,7 @@ impl StatementStatusFinished {
 #[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatementStatusFailed {
-    pub statement_id: Uuid,
+    pub statement_id: String,
     pub created_at: jiff::Timestamp,
     pub progress: StatementEstimatedProgress,
     pub error: StatementErrorDetails,
@@ -668,19 +667,19 @@ pub struct StatementErrorDetails {
 #[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatementStatusCancelled {
-    pub statement_id: Uuid,
+    pub statement_id: String,
     pub created_at: jiff::Timestamp,
     pub progress: StatementEstimatedProgress,
 }
 
 impl StatementStatus {
-    pub fn statement_id(&self) -> Uuid {
+    pub fn statement_id(&self) -> &str {
         match self {
-            StatementStatus::Pending(s) => s.statement_id,
-            StatementStatus::Running(s) => s.statement_id,
-            StatementStatus::Finished(s) => s.statement_id,
-            StatementStatus::Failed(s) => s.statement_id,
-            StatementStatus::Cancelled(s) => s.statement_id,
+            StatementStatus::Pending(s) => &s.statement_id,
+            StatementStatus::Running(s) => &s.statement_id,
+            StatementStatus::Finished(s) => &s.statement_id,
+            StatementStatus::Failed(s) => &s.statement_id,
+            StatementStatus::Cancelled(s) => &s.statement_id,
         }
     }
 
