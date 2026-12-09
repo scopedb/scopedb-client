@@ -66,28 +66,14 @@ fn succeeded_append_outcome() -> AppendOutcome {
     AppendOutcome::Succeeded
 }
 
-/// Row-level validation diagnostic for a failed append request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AppendRowError {
-    pub row_index: u64,
-    pub column: String,
-    pub message: String,
-}
-
-/// SDK outcome certainty and available row diagnostics for a table append request.
+/// SDK outcome certainty for a failed table append request.
 ///
 /// On [`Error::append_details`], `status` is [`AppendOutcome::Ambiguous`] if any
 /// attempt had an ambiguous outcome. A definite failure establishes that no rows
-/// took effect or can take effect later. Row diagnostics, when available, describe
-/// the last failed response and do not determine the outcome.
+/// took effect or can take effect later.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppendErrorDetails {
     pub status: AppendOutcome,
-    /// Optional row diagnostics; an empty list does not imply that every row is valid.
-    #[serde(default)]
-    pub row_errors: Vec<AppendRowError>,
-    #[serde(default)]
-    pub row_errors_truncated: bool,
 }
 
 /// Decodes outcome certainty separately from the diagnostic error category.
@@ -101,20 +87,19 @@ pub fn decode_append_error(status: StatusCode, headers: &HeaderMap, payload: &[u
     }
 
     let decoded = serde_json::from_slice::<serde_json::Value>(payload).and_then(|envelope| {
-        let modern = envelope.get("error").is_some();
-        let body = envelope.get("error").unwrap_or(&envelope).clone();
+        let Some(body) = envelope.get("error").cloned() else {
+            return Err(serde::de::Error::missing_field("error"));
+        };
         let request_id = envelope
             .get("request_id")
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned);
-        serde_json::from_value::<ErrorBody>(body).map(|body| (body, modern, request_id))
+        serde_json::from_value::<ErrorBody>(body).map(|body| (body, request_id))
     });
     let ambiguous = AppendErrorDetails {
         status: AppendOutcome::Ambiguous,
-        row_errors: Vec::new(),
-        row_errors_truncated: false,
     };
-    let (body, modern, request_id) = match decoded {
+    let (body, request_id) = match decoded {
         Ok(decoded) => decoded,
         Err(source) => {
             return apply_response_metadata(
@@ -131,23 +116,15 @@ pub fn decode_append_error(status: StatusCode, headers: &HeaderMap, payload: &[u
         }
     };
     let valid = (status.is_client_error() || status.is_server_error())
-        && (!modern || valid_http_error_code(&body.code, status));
-    let mut details = if modern {
-        ambiguous
-    } else {
-        body.details
-            .as_ref()
-            .and_then(|value| serde_json::from_value::<AppendErrorDetails>(value.clone()).ok())
-            .unwrap_or(ambiguous)
-    };
-    // Explicit rejection details never override a 5xx ambiguous outcome.
-    details.status =
-        if valid && status.is_client_error() && (modern || details.status == AppendOutcome::Failed)
-        {
+        && !body.code.is_empty()
+        && valid_http_error_code(&body.code, status);
+    let details = AppendErrorDetails {
+        status: if valid && status.is_client_error() {
             AppendOutcome::Failed
         } else {
             AppendOutcome::Ambiguous
-        };
+        },
+    };
     let kind = if valid {
         ErrorKind::from_http(status)
     } else {
@@ -178,6 +155,8 @@ pub fn decode_append_error(status: StatusCode, headers: &HeaderMap, payload: &[u
 fn valid_http_error_code(code: &str, status: StatusCode) -> bool {
     let expected = match code {
         "bad_request" => 400,
+        "unauthorized" => 401,
+        "forbidden" => 403,
         "not_found" => 404,
         "method_not_allowed" => 405,
         "request_timeout" => 408,
@@ -186,8 +165,8 @@ fn valid_http_error_code(code: &str, status: StatusCode) -> bool {
         "too_many_requests" => 429,
         "internal_server_error" => 500,
         "service_unavailable" => 503,
-        "statement_timeout" | "invalid_request" | "unauthorized" | "payload_too_large"
-        | "timeout" | "unavailable" | "internal_error" => return false,
+        "statement_timeout" | "invalid_request" | "payload_too_large" | "timeout"
+        | "unavailable" | "internal_error" => return false,
         _ => return true,
     };
     status.as_u16() == expected
@@ -416,7 +395,7 @@ async fn decode_statement_body<T: serde::de::DeserializeOwned>(
 pub async fn decode_cancel_response(
     r: reqwest::Response,
     statement_id: &str,
-) -> Result<(StatementCancelResult, Option<StatementStatus>), Error> {
+) -> Result<StatementCancelResult, Error> {
     let operation = ErrorOperation::CancelStatement;
     let (payload, code, headers) = read_statement_payload(r, operation).await?;
     let result: StatementCancelResult = decode_json_payload(
@@ -440,10 +419,7 @@ pub async fn decode_cancel_response(
             &headers,
         ));
     }
-    let full_status = serde_json::from_slice::<StatementStatus>(&payload)
-        .ok()
-        .filter(StatementStatus::is_terminated);
-    Ok((result, full_status))
+    Ok(result)
 }
 
 pub fn decode_http_error(
@@ -452,14 +428,16 @@ pub fn decode_http_error(
     payload: &[u8],
     operation: ErrorOperation,
 ) -> Error {
-    let parsed = parse_error_payload(payload).unwrap_or_default();
+    let parsed = parse_error_payload(payload);
     let valid = (status.is_client_error() || status.is_server_error())
-        && (!parsed.modern
-            || (parsed.message.is_some()
+        && parsed.as_ref().is_some_and(|parsed| {
+            parsed.message.is_some()
                 && parsed
                     .code
                     .as_deref()
-                    .is_some_and(|code| valid_http_error_code(code, status))));
+                    .is_some_and(|code| valid_http_error_code(code, status))
+        });
+    let parsed = parsed.unwrap_or_default();
     let kind = if valid {
         ErrorKind::from_http(status)
     } else {
@@ -493,7 +471,6 @@ pub fn decode_http_error(
 
 #[derive(Debug, Default)]
 struct ParsedErrorPayload {
-    modern: bool,
     code: Option<String>,
     details: Option<serde_json::Value>,
     message: Option<String>,
@@ -503,21 +480,18 @@ struct ParsedErrorPayload {
 
 fn parse_error_payload(payload: &[u8]) -> Option<ParsedErrorPayload> {
     let envelope = serde_json::from_slice::<serde_json::Value>(payload).ok()?;
-    let nested = envelope.get("error");
-    let body = nested.unwrap_or(&envelope);
-    let message = body.get("message").and_then(serde_json::Value::as_str);
-    if nested.is_none() && message.is_none() {
-        return None;
-    }
+    let body = envelope.get("error")?.as_object()?;
     Some(ParsedErrorPayload {
-        modern: nested.is_some(),
         code: body
             .get("code")
             .and_then(serde_json::Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_string),
         details: body.get("details").cloned(),
-        message: message.map(str::to_string),
+        message: body
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
         request_id: envelope
             .get("request_id")
             .and_then(serde_json::Value::as_str)

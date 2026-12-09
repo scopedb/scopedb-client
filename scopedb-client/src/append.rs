@@ -272,8 +272,6 @@ fn preserve_ambiguous_outcome(error: Error, saw_ambiguous: bool) -> Error {
         .cloned()
         .unwrap_or(AppendErrorDetails {
             status: AppendOutcome::Ambiguous,
-            row_errors: Vec::new(),
-            row_errors_truncated: false,
         });
     details.status = AppendOutcome::Ambiguous;
     error

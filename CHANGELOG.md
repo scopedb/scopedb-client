@@ -4,6 +4,22 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 
 ## Unreleased
 
+### Breaking Changes
+
+* Remove `Table::drop()`, which relied on legacy `DROP TABLE` SQL statements disabled by default in ScopeDB 0.7+. Use `table.catalog().delete(CatalogOptions { allow_destructive: true, ..Default::default() })` instead.
+* Require the modern `{"error": {"code", "message", "details?"}}` HTTP error envelope and remove legacy `AppendRowError`, `AppendErrorDetails::row_errors`, and `AppendErrorDetails::row_errors_truncated`.
+* Remove legacy `"log"` string shorthand compatibility in `CatalogColumnIndex` deserialization; omit `analyzer` or pass `null`/`{}` for the default analyzer, or `{"patterns": [...]}` for custom patterns.
+* Remove legacy full-snapshot decoding from `StatementHandle::cancel()`; call `StatementHandle::refresh()` or `StatementHandle::wait()` after cancellation to fetch full terminal details.
+
+### Improvements
+
+* Map statement `"forbidden"` execution errors to `ErrorKind::PermissionDenied` and remove legacy-only statement error code mappings.
+* Stop sending the legacy `X-ScopeDB-Uncompressed-Content-Length` header on statement requests.
+
+### Bug Fixes
+
+* Accept modern `401 unauthorized` and `403 forbidden` HTTP error responses instead of classifying `unauthorized` as `ErrorKind::InvalidResponse`.
+
 ## v0.7.0 (2026-12-09)
 
 ### Breaking Changes

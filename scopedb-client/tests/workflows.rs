@@ -121,10 +121,22 @@ async fn append_retries_only_valid_admission_refusals() {
             AppendOutcome::Failed,
         ),
         (
+            401,
+            json!({"error": {"code": "unauthorized", "message": "missing key"}}),
+            false,
+            AppendOutcome::Failed,
+        ),
+        (
+            403,
+            json!({"error": {"code": "forbidden", "message": "access denied"}}),
+            false,
+            AppendOutcome::Failed,
+        ),
+        (
             429,
             json!({"code": "unavailable", "message": "busy", "details": {"status": "rejected"}}),
-            true,
-            AppendOutcome::Failed,
+            false,
+            AppendOutcome::Ambiguous,
         ),
         (
             503,
@@ -307,14 +319,32 @@ async fn statement_submission_retries_only_valid_admission_refusals() {
         ),
         (
             429,
-            json!({"code": "too_many_requests", "message": "busy", "retryable": false}),
+            json!({"error": {"code": "too_many_requests", "message": "busy", "retryable": false}}),
             ErrorKind::RateLimited,
             false,
         ),
         (
+            401,
+            json!({"error": {"code": "unauthorized", "message": "missing credentials"}}),
+            ErrorKind::Unauthenticated,
+            false,
+        ),
+        (
+            403,
+            json!({"error": {"code": "forbidden", "message": "access denied"}}),
+            ErrorKind::PermissionDenied,
+            false,
+        ),
+        (
             429,
-            json!({"code": "", "message": "busy"}),
-            ErrorKind::RateLimited,
+            json!({"code": "too_many_requests", "message": "busy", "retryable": false}),
+            ErrorKind::InvalidResponse,
+            false,
+        ),
+        (
+            429,
+            json!({"error": {"code": "", "message": "busy"}}),
+            ErrorKind::InvalidResponse,
             false,
         ),
         (
@@ -332,7 +362,7 @@ async fn statement_submission_retries_only_valid_admission_refusals() {
         (
             429,
             json!({"detail": "proxy rate limit"}),
-            ErrorKind::RateLimited,
+            ErrorKind::InvalidResponse,
             false,
         ),
         (
@@ -344,7 +374,7 @@ async fn statement_submission_retries_only_valid_admission_refusals() {
         (
             503,
             json!({"code": "unavailable", "message": "draining", "retryable": true}),
-            ErrorKind::Unavailable,
+            ErrorKind::InvalidResponse,
             false,
         ),
         (
@@ -941,49 +971,24 @@ async fn slim_cancel_fetches_finished_results_or_failure_details_on_wait() {
 }
 
 #[tokio::test]
-async fn full_cancel_response_caches_the_terminal_snapshot() {
-    for (body, expected) in [
-        (
-            statement(json!(STATEMENT_ID), "cancelled"),
-            StatementCancelStatus::Cancelled,
-        ),
-        (
-            finished(json!(STATEMENT_ID)),
-            StatementCancelStatus::Finished,
-        ),
-    ] {
-        let mut server = Server::start(move |_| {
-            let body = body.clone();
-            async move { Some(Reply::json(200, body)) }
-        })
-        .await;
-        let mut handle = server.client().statement_handle(STATEMENT_ID);
-        let cancel = handle.cancel().await.unwrap();
-        assert_eq!(cancel.status, expected);
-        match expected {
-            StatementCancelStatus::Cancelled => {
-                assert!(matches!(
-                    handle.snapshot(),
-                    Some(StatementStatus::Cancelled(_))
-                ));
-                assert_eq!(
-                    handle.wait().await.unwrap_err().kind(),
-                    ErrorKind::Cancelled
-                );
-            }
-            StatementCancelStatus::Finished => {
-                assert!(matches!(
-                    handle.snapshot(),
-                    Some(StatementStatus::Finished(_))
-                ));
-                assert_eq!(handle.wait().await.unwrap().num_rows(), 2);
-            }
-            StatementCancelStatus::Failed => unreachable!(),
-        }
-        assert!(handle.refresh().await.unwrap().is_terminated());
-        assert_eq!(handle.cancel().await.unwrap(), cancel);
-        assert_eq!(server.received().len(), 1);
-    }
+async fn cancel_leaves_snapshot_unset_for_slim_responses() {
+    let mut server = Server::start(|_| async {
+        Some(Reply::json(
+            200,
+            json!({"statement_id": STATEMENT_ID, "status": "cancelled"}),
+        ))
+    })
+    .await;
+    let mut handle = server.client().statement_handle(STATEMENT_ID);
+    let cancel = handle.cancel().await.unwrap();
+    assert_eq!(cancel.status, StatementCancelStatus::Cancelled);
+    assert!(handle.snapshot().is_none());
+    assert_eq!(
+        handle.wait().await.unwrap_err().kind(),
+        ErrorKind::Cancelled
+    );
+    assert_eq!(handle.cancel().await.unwrap(), cancel);
+    assert_eq!(server.received().len(), 1);
 }
 
 #[tokio::test]
@@ -1136,7 +1141,6 @@ async fn typed_catalog_search_indexes_round_trip_and_reject_unknown_analyzers() 
         {"type": "search"},
         {"type": "search", "analyzer": null},
         {"type": "search", "analyzer": {}},
-        {"type": "search", "analyzer": "log"},
         {"type": "search", "analyzer": {"patterns": ["[A-Za-z0-9_]+"]}},
         {"type": "search", "analyzer": {"patterns": []}}
     ]);
@@ -1158,7 +1162,6 @@ async fn typed_catalog_search_indexes_round_trip_and_reject_unknown_analyzers() 
         None,
         None,
         None,
-        None,
         Some(vec!["[A-Za-z0-9_]+".to_string()]),
         Some(vec![]),
     ]
@@ -1176,13 +1179,17 @@ async fn typed_catalog_search_indexes_round_trip_and_reject_unknown_analyzers() 
     assert_eq!(
         requests[1].json()["columns"][0]["indexes"],
         json!([
-            {"type": "search"}, {"type": "search"}, {"type": "search"}, {"type": "search"},
+            {"type": "search"}, {"type": "search"}, {"type": "search"},
             {"type": "search", "analyzer": {"patterns": ["[A-Za-z0-9_]+"]}},
             {"type": "search", "analyzer": {"patterns": []}}
         ])
     );
 
-    for analyzer in [json!("custom"), json!({"patterns": [], "extra": true})] {
+    for analyzer in [
+        json!("log"),
+        json!("custom"),
+        json!({"patterns": [], "extra": true}),
+    ] {
         let server = Server::start(move |_| {
             let body = json!({
                 "name": "events",
@@ -1340,9 +1347,15 @@ async fn finite_write_reports_partial_delivery_and_original_row_indexes() {
     for policy in [AppendFailurePolicy::Stop, AppendFailurePolicy::Continue] {
         let mut server = Server::start(|request| async move {
             if request.body.starts_with(r#"{"id":2}"#) {
-                Some(Reply::json(422, json!({"code": "invalid_schema", "message": "bad id", "details": {"status": "rejected", "row_errors": [{"row_index": 1, "column": "id", "message": "invalid integer"}]}})))
-            } else { Some(Reply::committed(&request)) }
-        }).await;
+                Some(Reply::json(
+                    400,
+                    json!({"error": {"code": "bad_request", "message": "bad id"}}),
+                ))
+            } else {
+                Some(Reply::committed(&request))
+            }
+        })
+        .await;
         let writer = server
             .client()
             .table("events")
@@ -1359,8 +1372,12 @@ async fn finite_write_reports_partial_delivery_and_original_row_indexes() {
         assert_eq!(report.outcome(), AppendDeliveryOutcome::Partial);
         let batch = &report.batches()[1];
         let rejected = batch.result().as_ref().unwrap_err();
-        let row_error = &rejected.append_details().unwrap().row_errors[0];
-        assert_eq!(batch.input_index(row_error.row_index), Some(3));
+        assert_eq!(rejected.code(), Some("bad_request"));
+        assert_eq!(
+            rejected.append_details().unwrap().status,
+            AppendOutcome::Failed
+        );
+        assert_eq!(batch.input_index(1), Some(3));
         if policy == AppendFailurePolicy::Stop {
             assert_eq!(report.committed_rows(), 2);
             assert_eq!(report.unsubmitted(), 4..6);

@@ -142,7 +142,6 @@ where
 {
     match serde_json::Value::deserialize(deserializer)? {
         serde_json::Value::Null => Ok(None),
-        serde_json::Value::String(name) if name == "log" => Ok(None),
         serde_json::Value::Object(fields) if fields.is_empty() => Ok(None),
         value @ serde_json::Value::Object(_) => serde_json::from_value(value)
             .map(Some)

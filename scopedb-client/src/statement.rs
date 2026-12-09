@@ -277,16 +277,12 @@ impl StatementHandle {
         if let Some(result) = &self.cancel_result {
             return Ok(result.clone());
         }
-        let (result, full_status) = self
+        let result = self
             .client
             .cancel_statement(&self.statement_id)
             .await
             .map_err(|error| error.set_statement_id(self.statement_id.clone()))?;
-        if let Some(status) = full_status {
-            self.snapshot = Some(status);
-        } else {
-            self.cancel_result = Some(result.clone());
-        }
+        self.cancel_result = Some(result.clone());
         Ok(result)
     }
 

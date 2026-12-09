@@ -1640,8 +1640,6 @@ where
     let mut error = Error::new(ErrorKind::Internal, ErrorOperation::Append, message)
         .set_append_details(AppendErrorDetails {
             status: AppendOutcome::Ambiguous,
-            row_errors: Vec::new(),
-            row_errors_truncated: false,
         });
     if let Some(source) = source {
         error = error.set_source(source);

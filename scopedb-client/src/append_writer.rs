@@ -230,9 +230,8 @@ impl AppendRequestResult {
         self.retries
     }
 
-    /// Maps a zero-based [`AppendRowError::row_index`](crate::AppendRowError::row_index) from this
-    /// batch to its index in the original input slice. Returns `None` for indexes outside this
-    /// batch.
+    /// Maps a zero-based row offset within this batch to its index in the original input slice.
+    /// Returns `None` for indexes outside this batch.
     pub fn input_index(&self, row_index: u64) -> Option<usize> {
         let index = self
             .input_range

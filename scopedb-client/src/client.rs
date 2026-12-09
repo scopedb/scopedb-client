@@ -53,7 +53,6 @@ use crate::protocol::decode_statement_response;
 
 const CLIENT_HEADER_VALUE: &str = concat!("scopedb-client/", env!("CARGO_PKG_VERSION"));
 const JSON_CONTENT_ENCODING: &str = "zstd";
-const UNCOMPRESSED_CONTENT_LENGTH: &str = "X-ScopeDB-Uncompressed-Content-Length";
 const ZSTD_COMPRESSION_LEVEL: i32 = 3;
 pub const MAX_APPEND_BODY_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_APPEND_ROWS: usize = 200_000;
@@ -515,7 +514,7 @@ impl Client {
     pub(crate) async fn cancel_statement(
         &self,
         statement_id: &str,
-    ) -> Result<(StatementCancelResult, Option<StatementStatus>), Error> {
+    ) -> Result<StatementCancelResult, Error> {
         let path = format!("v1/statements/{statement_id}/cancel");
         let url = self.make_url(&path)?;
         let response = self
@@ -602,7 +601,6 @@ impl Client {
             )
             .set_source(err)
         })?;
-        let uncompressed_bytes = uncompressed.len();
         let body = zstd::stream::encode_all(uncompressed.as_slice(), ZSTD_COMPRESSION_LEVEL)
             .map_err(|err| {
                 Error::new(
@@ -617,7 +615,6 @@ impl Client {
             .request(Method::POST, url)
             .header(CONTENT_TYPE, "application/json")
             .header(CONTENT_ENCODING, JSON_CONTENT_ENCODING)
-            .header(UNCOMPRESSED_CONTENT_LENGTH, uncompressed_bytes.to_string())
             .body(body))
     }
 }
@@ -674,8 +671,6 @@ fn decode_append_response(
 fn append_ambiguous_error(kind: ErrorKind, message: impl Into<String>) -> Error {
     Error::new(kind, ErrorOperation::Append, message).set_append_details(AppendErrorDetails {
         status: AppendOutcome::Ambiguous,
-        row_errors: Vec::new(),
-        row_errors_truncated: false,
     })
 }
 
@@ -683,8 +678,6 @@ fn append_definite_failure(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidInput, ErrorOperation::Append, message).set_append_details(
         AppendErrorDetails {
             status: AppendOutcome::Failed,
-            row_errors: Vec::new(),
-            row_errors_truncated: false,
         },
     )
 }

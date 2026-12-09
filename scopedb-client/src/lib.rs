@@ -106,7 +106,6 @@ pub use self::error::WriteErrorReason;
 mod protocol;
 pub use self::protocol::AppendErrorDetails;
 pub use self::protocol::AppendOutcome;
-pub use self::protocol::AppendRowError;
 pub use self::protocol::AppendRowsResult;
 pub use self::protocol::DataType;
 pub use self::protocol::StatementCancelResult;

@@ -85,7 +85,7 @@ pub enum ErrorOperation {
     Shutdown,
     /// Submitting a [`Statement`](crate::Statement).
     SubmitStatement,
-    /// Executing a statement to completion (`query`, `execute`, or `Table::drop`).
+    /// Executing a statement to completion (`query` or `execute`).
     ExecuteStatement,
     /// Refreshing a [`StatementHandle`](crate::StatementHandle).
     RefreshStatement,
@@ -143,13 +143,14 @@ impl ErrorKind {
 
     pub(crate) fn from_statement_code(code: &str) -> Self {
         match code {
-            "bad_request" | "invalid_request" | "payload_too_large" => Self::InvalidInput,
-            "not_found" => Self::NotFound,
+            "bad_request" => Self::InvalidInput,
             "unauthorized" => Self::Unauthenticated,
+            "forbidden" => Self::PermissionDenied,
+            "not_found" => Self::NotFound,
             "conflict" | "precondition_failed" => Self::Conflict,
             "too_many_requests" => Self::RateLimited,
-            "service_unavailable" | "unavailable" => Self::Unavailable,
-            "statement_timeout" | "request_timeout" | "timeout" => Self::Timeout,
+            "service_unavailable" => Self::Unavailable,
+            "statement_timeout" | "request_timeout" => Self::Timeout,
             _ => Self::Internal,
         }
     }
@@ -328,8 +329,7 @@ impl Error {
     /// Returns table-append failure details across all attempts of the failed request.
     ///
     /// `status` remains [`AppendOutcome::Ambiguous`] if any attempt had an ambiguous
-    /// outcome, even when a later attempt failed definitely. `row_errors`
-    /// come from the last failed response.
+    /// outcome, even when a later attempt failed definitely.
     pub fn append_details(&self) -> Option<&AppendErrorDetails> {
         match self.failure.as_deref() {
             Some(FailureDetails::Append { details, .. }) => Some(details),
@@ -410,10 +410,6 @@ impl Error {
 
     /// Returns the input slice index of the row that failed local encoding in
     /// [`AppendWriter::write`](crate::AppendWriter::write).
-    ///
-    /// For server-side row validation errors, map
-    /// [`AppendRowError::row_index`](crate::AppendRowError::row_index)
-    /// with [`AppendRequestResult::input_index`](crate::AppendRequestResult::input_index).
     pub fn append_input_index(&self) -> Option<usize> {
         match self.progress.as_deref() {
             Some(AppendProgress::Write { input_index, .. }) => *input_index,
