@@ -244,6 +244,9 @@ enum WireResultSet {
         metadata: ResultSetMetadata,
         #[serde(default)]
         delivery: Delivery,
+        // Each delivery mode carries only one of `rows`/`chunks`; the kernel
+        // omits the other field entirely, so tolerating an explicit `null`
+        // here is defensive only and never occurs in practice.
         #[serde(default)]
         rows: Option<Vec<Vec<Option<String>>>>,
         #[serde(default)]

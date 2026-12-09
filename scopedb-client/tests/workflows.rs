@@ -461,8 +461,7 @@ async fn statement_chunked_delivery_fetches_in_order_and_caches_complete_results
                 replies.push(Reply::json(202, statement(json!(STATEMENT_ID), "running")));
             }
             if empty {
-                let mut body = chunked_result(&[], 0);
-                body["result_set"]["rows"] = json!(null);
+                let body = chunked_result(&[], 0);
                 replies.push(Reply::json(200, body));
             } else {
                 replies.push(Reply::json(200, chunked_result(&[2, 1], 3)));
