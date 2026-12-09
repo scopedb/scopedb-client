@@ -517,13 +517,13 @@ async fn query_recovery_reads_the_original_execution() {
 
 #[tokio::test]
 async fn statement_ids_are_opaque() {
-    const SIGNED_ID: &str = "019b8341-f87c-7e47-a163-cbe62220cb71.0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const STATEMENT_ID: &str = "statement-id-of-any-format";
     let server = Server::start(|request| async move {
         if request.method == "POST" {
-            return Some(Reply::json(202, statement(json!(SIGNED_ID), "running")));
+            return Some(Reply::json(202, statement(json!(STATEMENT_ID), "running")));
         }
-        assert!(request.target.contains(SIGNED_ID));
-        Some(Reply::json(200, finished(json!(SIGNED_ID))))
+        assert!(request.target.contains(STATEMENT_ID));
+        Some(Reply::json(200, finished(json!(STATEMENT_ID))))
     })
     .await;
     let mut handle = server
@@ -532,7 +532,7 @@ async fn statement_ids_are_opaque() {
         .submit()
         .await
         .unwrap();
-    assert_eq!(handle.statement_id(), SIGNED_ID);
+    assert_eq!(handle.statement_id(), STATEMENT_ID);
     assert_eq!(
         handle.statement_id(),
         handle.snapshot().unwrap().statement_id()
