@@ -26,7 +26,9 @@ const SECTION_ORDER: [&str; 4] = [
 
 // Dated blocks up to and including this version predate the structural
 // rules and stay exempt; Unreleased and every newer dated block are checked.
-const HISTORICAL_CUTOFF: (u32, u32, u32) = (0, 8, 0);
+fn historical_cutoff() -> semver::Version {
+    semver::Version::new(0, 8, 0)
+}
 
 struct Block {
     title: String,
@@ -66,31 +68,29 @@ fn check_changelog(content: &str, root: &Path) -> Vec<String> {
         violations.push("CHANGELOG.md: `## Unreleased` must appear exactly once".to_owned());
     }
 
+    let definitions = reference_definitions(content);
     for block in &blocks {
         if block.title == "Unreleased" || is_newer_than_cutoff(&block.title) {
-            violations.extend(check_block_structure(block));
+            violations.extend(check_block_structure(block, &definitions));
         }
     }
     for block in &blocks {
-        violations.extend(check_links(&block.body, root, content));
+        violations.extend(check_links(&block.body, root, content, &definitions));
     }
     violations
 }
 
 fn is_newer_than_cutoff(title: &str) -> bool {
-    let version = title.trim_start_matches('v');
-    let mut parts = version.split(|ch: char| !ch.is_ascii_digit());
-    let parsed = (|| {
-        Some((
-            parts.next()?.parse::<u32>().ok()?,
-            parts.next()?.parse::<u32>().ok()?,
-            parts.next()?.parse::<u32>().ok()?,
-        ))
-    })();
-    parsed.is_some_and(|version| version > HISTORICAL_CUTOFF)
+    let Some(token) = title.split_whitespace().next() else {
+        return false;
+    };
+    let Some(version) = token.strip_prefix('v') else {
+        return false;
+    };
+    semver::Version::parse(version).is_ok_and(|parsed| parsed > historical_cutoff())
 }
 
-fn check_block_structure(block: &Block) -> Vec<String> {
+fn check_block_structure(block: &Block, definitions: &HashMap<String, String>) -> Vec<String> {
     let mut violations = Vec::new();
     let mut last_index: Option<usize> = None;
     for (title, _) in &block.subsections {
@@ -128,7 +128,7 @@ fn check_block_structure(block: &Block) -> Vec<String> {
         .subsections
         .iter()
         .any(|(title, _)| title == "Breaking Changes")
-        && !breaking_body_links_migration(&block.breaking_body)
+        && !breaking_body_links_migration(&block.breaking_body, definitions)
     {
         violations.push(format!(
             "CHANGELOG.md: `## {}` Breaking Changes has no relative link to a migration guide under `scopedb-client/docs/`",
@@ -138,8 +138,8 @@ fn check_block_structure(block: &Block) -> Vec<String> {
     violations
 }
 
-fn breaking_body_links_migration(body: &str) -> bool {
-    link_destinations(body).iter().any(|dest| {
+fn breaking_body_links_migration(body: &str, definitions: &HashMap<String, String>) -> bool {
+    link_destinations(body, definitions).iter().any(|dest| {
         if dest.starts_with("http://")
             || dest.starts_with("https://")
             || dest.starts_with("mailto:")
@@ -154,9 +154,14 @@ fn breaking_body_links_migration(body: &str) -> bool {
     })
 }
 
-fn check_links(body: &str, root: &Path, self_content: &str) -> Vec<String> {
+fn check_links(
+    body: &str,
+    root: &Path,
+    self_content: &str,
+    definitions: &HashMap<String, String>,
+) -> Vec<String> {
     let mut violations = Vec::new();
-    for dest in link_destinations(body) {
+    for dest in link_destinations(body, definitions) {
         if dest.is_empty()
             || dest.starts_with("http://")
             || dest.starts_with("https://")
@@ -250,7 +255,7 @@ fn migration_module_attrs(lib_content: &str) -> String {
         let trimmed = line.trim();
         if trimmed.starts_with("#[") {
             attrs.push(line);
-        } else if trimmed.is_empty() {
+        } else if trimmed.is_empty() || trimmed.starts_with("//") {
             continue;
         } else {
             break;
@@ -261,21 +266,7 @@ fn migration_module_attrs(lib_content: &str) -> String {
 
 fn split_blocks(content: &str) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
-    let mut fence: Option<String> = None;
-    for line in content.lines() {
-        if let Some(marker) = fence_marker(line) {
-            match &fence {
-                None => fence = Some(marker),
-                Some(open) if marker.starts_with(open) => fence = None,
-                Some(_) => {}
-            }
-            push_body_line(&mut blocks, line);
-            continue;
-        }
-        if fence.is_some() {
-            push_body_line(&mut blocks, line);
-            continue;
-        }
+    for line in visible_lines(content) {
         if let Some(title) = line.strip_prefix("## ") {
             blocks.push(Block {
                 title: title.trim().to_owned(),
@@ -314,19 +305,16 @@ fn split_blocks(content: &str) -> Vec<Block> {
     blocks
 }
 
-fn push_body_line(blocks: &mut [Block], line: &str) {
-    if let Some(block) = blocks.last_mut() {
-        block.body.push_str(line);
-        block.body.push('\n');
-        if block
-            .subsections
-            .last()
-            .is_some_and(|(title, _)| title == "Breaking Changes")
-        {
-            block.breaking_body.push_str(line);
-            block.breaking_body.push('\n');
-        }
+fn fence_run(trimmed: &str) -> Option<(char, usize, &str)> {
+    let ch = trimmed.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
     }
+    let len = trimmed.chars().take_while(|c| *c == ch).count();
+    if len < 3 {
+        return None;
+    }
+    Some((ch, len, &trimmed[len..]))
 }
 
 fn mark_nonempty(block: &mut Block) {
@@ -335,56 +323,49 @@ fn mark_nonempty(block: &mut Block) {
     }
 }
 
-fn fence_marker(line: &str) -> Option<String> {
-    let trimmed = line.trim_start();
-    for marker in ["```", "~~~"] {
-        if let Some(rest) = trimmed.strip_prefix(marker) {
-            let mut fence = marker.to_owned();
-            for ch in rest
-                .chars()
-                .take_while(|ch| *ch == marker.chars().next().unwrap())
-            {
-                fence.push(ch);
-            }
-            return Some(fence);
-        }
-    }
-    None
-}
-
-fn link_destinations(text: &str) -> Vec<String> {
-    let lines: Vec<String> = visible_lines(text)
-        .iter()
-        .map(|line| strip_inline_code(line))
-        .collect();
-    let mut definitions: HashMap<String, String> = HashMap::new();
-    for line in &lines {
-        if let Some((label, dest)) = reference_definition(line) {
-            definitions.insert(label, dest);
-        }
-    }
+fn link_destinations(text: &str, definitions: &HashMap<String, String>) -> Vec<String> {
     let mut destinations = Vec::new();
-    for line in &lines {
-        destinations.extend(inline_destinations(line));
-        destinations.extend(reference_destinations(line, &definitions));
+    for line in visible_lines(text) {
+        let line = strip_inline_code(line);
+        destinations.extend(inline_destinations(&line));
+        destinations.extend(reference_destinations(&line, definitions));
     }
     destinations
 }
 
+fn reference_definitions(content: &str) -> HashMap<String, String> {
+    let mut definitions = HashMap::new();
+    for line in visible_lines(content) {
+        let line = strip_inline_code(line);
+        if let Some((label, dest)) = reference_definition(&line) {
+            definitions.insert(label.to_ascii_lowercase(), dest);
+        }
+    }
+    definitions
+}
+
 fn visible_lines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
-    let mut fence: Option<String> = None;
+    let mut fence: Option<(char, usize)> = None;
     for line in text.lines() {
-        if let Some(marker) = fence_marker(line) {
-            match &fence {
-                None => fence = Some(marker),
-                Some(open) if marker.starts_with(open) => fence = None,
-                Some(_) => {}
+        let marker = fence_run(line.trim_start());
+        match fence {
+            None => {
+                if let Some((ch, len, _)) = marker {
+                    fence = Some((ch, len));
+                } else {
+                    lines.push(line);
+                }
             }
-            continue;
-        }
-        if fence.is_none() {
-            lines.push(line);
+            Some((ch, len)) => {
+                if let Some((mch, mlen, rest)) = marker
+                    && mch == ch
+                    && mlen >= len
+                    && rest.trim().is_empty()
+                {
+                    fence = None;
+                }
+            }
         }
     }
     lines
@@ -420,7 +401,7 @@ fn inline_destinations(line: &str) -> Vec<String> {
     let mut destinations = Vec::new();
     let mut rest = line;
     while let Some(start) = rest.find("](") {
-        rest = &rest[start + 2..];
+        rest = rest[start + 2..].trim_start();
         if rest.starts_with('<')
             && let Some(end) = rest.find('>')
         {
@@ -454,7 +435,7 @@ fn reference_destinations(line: &str, definitions: &HashMap<String, String>) -> 
         } else {
             explicit
         };
-        if let Some(dest) = definitions.get(label) {
+        if let Some(dest) = definitions.get(&label.to_ascii_lowercase()) {
             destinations.push(dest.clone());
         }
         rest = &rest[label_start + end + 1..];
@@ -464,19 +445,7 @@ fn reference_destinations(line: &str, definitions: &HashMap<String, String>) -> 
 
 fn heading_slugs(content: &str) -> HashSet<String> {
     let mut slugs = HashSet::new();
-    let mut fence: Option<String> = None;
-    for line in content.lines() {
-        if let Some(marker) = fence_marker(line) {
-            match &fence {
-                None => fence = Some(marker),
-                Some(open) if marker.starts_with(open) => fence = None,
-                Some(_) => {}
-            }
-            continue;
-        }
-        if fence.is_some() {
-            continue;
-        }
+    for line in visible_lines(content) {
         let hashes = line.chars().take_while(|ch| *ch == '#').count();
         if (1..=6).contains(&hashes) && line[hashes..].starts_with([' ', '\t']) {
             slugs.insert(slug(line[hashes..].trim()));
@@ -642,12 +611,12 @@ mod tests {
 
     #[test]
     fn inline_code_and_fenced_headings_do_not_create_links_or_anchors() {
-        let migration = "# Upgrade heading\n\n```rust\n# async fn example() {}\n```\n";
+        let migration = "# Upgrade heading\n\n```rust\n# async fn example() {}\n```rust\n# still fenced heading\n```\n";
         let changelog = "\
 ## Unreleased\n\n\
 ### Bug Fixes\n\n\
 * Regression sample `arr[0](x)` is not a link.\n\
-* See [bad anchor](scopedb-client/docs/migration-0.9.md#async-fn-example).\n";
+* See [bad anchor](scopedb-client/docs/migration-0.9.md#async-fn-example) and [also bad](scopedb-client/docs/migration-0.9.md#still-fenced-heading).\n";
         let fixture = Fixture::with_contents(
             changelog,
             &["migration-0.9.md"],
@@ -655,9 +624,9 @@ mod tests {
             &wiring(&["migration-0.9.md"]),
         );
         let violations = fixture.violations();
-        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert_eq!(violations.len(), 2, "{violations:?}");
         assert!(
-            violations[0].contains("no matching heading"),
+            violations.iter().all(|v| v.contains("no matching heading")),
             "{violations:?}"
         );
     }
@@ -733,11 +702,50 @@ mod tests {
 ## Unreleased\n\n\
 ### Breaking Changes\n\n\
 * Change the thing. See [Upgrade guide][migration-0.9].\n\n\
+## v0.8.0 (2026-01-01)\n\n\
+### Bug Fixes\n\n\
+* Old fix.\n\n\
 [migration-0.9]: scopedb-client/docs/migration-0.9.md#upgrade-heading\n";
         let fixture = Fixture::new(
             changelog,
             &["migration-0.9.md"],
             &wiring(&["migration-0.9.md"]),
+        );
+        assert_eq!(fixture.violations(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn end_of_file_definition_broken_link_reported() {
+        let changelog = "\
+## Unreleased\n\n\
+### Bug Fixes\n\n\
+* See [missing guide][migration-9.9].\n\n\
+## v0.8.0 (2026-01-01)\n\n\
+### Bug Fixes\n\n\
+* Old fix.\n\n\
+[migration-9.9]: scopedb-client/docs/migration-9.9.md\n";
+        let fixture = Fixture::new(changelog, &[], "");
+        let violations = fixture.violations();
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("broken relative link")),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
+    fn migration_wiring_skips_plain_comments() {
+        let changelog = "## Unreleased\n";
+        let lib_rs = format!(
+            "{}\n// Explains the next guide.\n{}\npub mod migration {{}}",
+            include("migration-0.8.md"),
+            include("migration-0.9.md")
+        );
+        let fixture = Fixture::new(
+            changelog,
+            &["migration-0.8.md", "migration-0.9.md"],
+            &lib_rs,
         );
         assert_eq!(fixture.violations(), Vec::<String>::new());
     }
