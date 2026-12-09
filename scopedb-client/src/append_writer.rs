@@ -88,8 +88,9 @@ impl AppendWriterBuilder {
         self
     }
 
-    /// Sets the maximum retry delay, capping exponential backoff and `Retry-After` headers (default
-    /// 5 s).
+    /// Sets the maximum retry delay for exponential backoff (default 5 s).
+    ///
+    /// A server `Retry-After` delay is treated as a floor and may exceed this maximum.
     pub fn max_backoff(mut self, delay: Duration) -> Self {
         self.options.retry.max_backoff = delay;
         self

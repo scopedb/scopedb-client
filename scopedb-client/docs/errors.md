@@ -19,14 +19,15 @@ async fn write(client: &Client) -> Result<(), Error> {
 
 ## Recover partial progress
 
-| Failed operation                          | Recovery accessors                              |
-| ----------------------------------------- | ----------------------------------------------- |
-| `AppendStream::send_all`                  | `append_admission()`                            |
-| `AppendWriter::write`                     | `append_write_report()`, `append_input_index()` |
-| `AppendStream::flush` / `shutdown`        | `append_delivery_report()`                      |
-| `AppendTrySendError` converted to `Error` | `try_send_error()`                              |
-| Statement operations                      | `statement_id()`, `statement_details()`         |
-| Catalog mutations                         | `catalog_outcome()`                             |
+| Failed operation                          | Recovery accessors                                |
+| ----------------------------------------- | ------------------------------------------------- |
+| `AppendStream::send_all`                  | `append_admission()`                              |
+| `AppendWriter::write`                     | `append_write_report()`, `append_input_index()`   |
+| `AppendStream::flush` / `shutdown`        | `append_delivery_report()`                        |
+| `AppendTrySendError` converted to `Error` | `try_send_error()`                                |
+| Statement operations                      | `statement_id()`, `statement_details()`           |
+| Statement failures                        | `statement_timeout()`, `diagnostic_annotations()` |
+| Catalog mutations                         | `catalog_outcome()`                               |
 
 Failed `send_all()`, `write()`, `flush()`, and `shutdown()` calls always attach their progress reports. These details survive `?` and cloning. `try_send_error()` retains the original `AppendTrySendError` after conversion to `Error`.
 
