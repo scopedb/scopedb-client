@@ -4,6 +4,8 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 
 ## Unreleased
 
+## v0.7.0 (2026-12-09)
+
 ### Breaking Changes
 
 * Change statement identifiers from `Uuid` to `String` (`&str` from `StatementStatus::statement_id()` and `StatementHandle::statement_id()`, `Option<&str>` from `Error::statement_id()`, `String` in the status structs). Keys restricted to selected tables identify statements as `<statement-uuid>.<ownership-tag>`, which are not UUIDs; treat the identifier as an opaque token and pass it back unchanged. `Client::statement_handle()` now takes `impl Into<String>`. See [Upgrade from 0.6 to 0.7](scopedb-client/docs/migration-0.7.md#read-statement-identifiers-as-strings).
