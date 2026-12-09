@@ -291,6 +291,6 @@ fn next_backoff(current: Duration, max_backoff: Duration) -> Duration {
 
 fn retry_delay(backoff: Duration, error: &Error, max_backoff: Duration) -> Duration {
     backoff
-        .max(error.retry_after().unwrap_or(Duration::ZERO))
         .min(max_backoff)
+        .max(error.retry_after().unwrap_or(Duration::ZERO))
 }

@@ -32,6 +32,7 @@ use scopedb_client::ErrorKind;
 use scopedb_client::ErrorOperation;
 use scopedb_client::StatementCancelStatus;
 use scopedb_client::StatementStatus;
+use scopedb_client::StatementTimeoutCause;
 use scopedb_client::TableStats;
 use scopedb_client::Value;
 use scopedb_client::WriteErrorReason;
@@ -1298,7 +1299,7 @@ async fn catalog_updates_preserve_complete_definitions_and_versions() {
         })
         .await
         .unwrap_err();
-    assert_eq!(conflict.kind(), ErrorKind::Conflict);
+    assert_eq!(conflict.kind(), ErrorKind::ConditionNotMatch);
     assert_eq!(conflict.code(), Some("precondition_failed"));
     assert_eq!(conflict.operation(), ErrorOperation::DeleteCatalog);
     assert!(!conflict.is_retryable());
@@ -1661,4 +1662,114 @@ async fn response_body_timeout_is_ambiguous_and_is_not_replayed() {
     assert!(!error.is_retryable());
     release.send(true).unwrap();
     assert_eq!(server.received().len(), 1);
+}
+
+#[tokio::test]
+async fn statement_timeout_and_annotations_parse_defensively() {
+    let failed_reply = |error: serde_json::Value| {
+        let mut body = statement(json!(STATEMENT_ID), "failed");
+        body["error"] = error;
+        Reply::json(200, body)
+    };
+    let responses = Arc::new(Mutex::new(std::collections::VecDeque::from([
+        failed_reply(json!({
+            "code": "statement_timeout",
+            "message": "statement is estimated to exceed its timeout",
+            "details": {
+                "timeout_seconds": 30.0,
+                "estimated_seconds": 120.5,
+                "cause": "estimated"
+            }
+        })),
+        failed_reply(json!({
+            "code": "statement_timeout",
+            "message": "statement timed out",
+            "details": { "timeout_seconds": 10.0, "cause": "queued" }
+        })),
+        failed_reply(json!({
+            "code": "bad_request",
+            "message": "unknown column",
+            "details": {
+                "annotations": [
+                    { "start": 7, "end": 11, "message": "not found" }
+                ]
+            }
+        })),
+        failed_reply(json!({
+            "code": "statement_timeout",
+            "message": "malformed timeout details",
+            "details": { "timeout_seconds": -1.0 }
+        })),
+    ])));
+    let server = Server::start(move |_| {
+        let reply = responses.lock().unwrap().pop_front();
+        async move { reply }
+    })
+    .await;
+
+    let estimated = server.client().query("SELECT 1").await.unwrap_err();
+    assert_eq!(estimated.kind(), ErrorKind::Timeout);
+    assert_eq!(estimated.operation(), ErrorOperation::ExecuteStatement);
+    assert!(estimated.to_string().contains("called: wait_statement"));
+    let timeout = estimated.statement_timeout().unwrap();
+    assert_eq!(timeout.timeout, Duration::from_secs(30));
+    assert_eq!(timeout.estimated, Some(Duration::from_millis(120_500)));
+    assert_eq!(timeout.cause, StatementTimeoutCause::EstimatedExceeded);
+
+    let queued = server.client().query("SELECT 1").await.unwrap_err();
+    let timeout = queued.statement_timeout().unwrap();
+    assert_eq!(timeout.timeout, Duration::from_secs(10));
+    assert_eq!(timeout.estimated, None);
+    assert_eq!(timeout.cause, StatementTimeoutCause::Queued);
+
+    let syntax = server.client().query("SELECT oops").await.unwrap_err();
+    assert_eq!(syntax.kind(), ErrorKind::InvalidInput);
+    let annotations = syntax.diagnostic_annotations().unwrap();
+    assert_eq!(annotations.len(), 1);
+    assert_eq!(annotations[0].start, 7);
+    assert_eq!(annotations[0].end, 11);
+    assert_eq!(annotations[0].message, "not found");
+
+    let malformed = server.client().query("SELECT 1").await.unwrap_err();
+    assert_eq!(malformed.kind(), ErrorKind::Timeout);
+    assert!(malformed.statement_details().is_some());
+    assert!(malformed.statement_timeout().is_none());
+}
+
+#[tokio::test]
+async fn append_respects_retry_after_floor_above_max_backoff() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let server = Server::start(move |request| {
+        let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+        async move {
+            if attempt == 0 {
+                Some(
+                    Reply::json(
+                        429,
+                        json!({ "error": { "code": "too_many_requests", "message": "busy" } }),
+                    )
+                    .header("retry-after", "1"),
+                )
+            } else {
+                Some(Reply::committed(&request))
+            }
+        }
+    })
+    .await;
+    let writer = server
+        .client()
+        .table("events")
+        .append_writer()
+        .initial_backoff(Duration::from_millis(5))
+        .max_backoff(Duration::from_millis(10))
+        .max_retries(1)
+        .build()
+        .unwrap();
+    let started = std::time::Instant::now();
+    let report = writer.write(&[json!({"id": 1})]).await.unwrap();
+    assert_eq!(report.committed_rows(), 1);
+    assert!(
+        started.elapsed() >= Duration::from_millis(900),
+        "Retry-After floor must not be clamped down to max_backoff"
+    );
 }

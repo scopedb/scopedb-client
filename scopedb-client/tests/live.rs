@@ -146,7 +146,7 @@ async fn check_protocol(client: Client, database: String, schema: String) {
         Some(reqwest::StatusCode::PRECONDITION_FAILED)
     );
     assert_eq!(conflict.code(), Some("precondition_failed"));
-    assert_eq!(conflict.kind(), ErrorKind::Conflict);
+    assert_eq!(conflict.kind(), ErrorKind::ConditionNotMatch);
     assert_eq!(
         conflict.catalog_outcome(),
         Some(CatalogMutationOutcome::Rejected)

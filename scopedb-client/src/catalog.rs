@@ -597,7 +597,7 @@ impl<T: Serialize + DeserializeOwned> CatalogResource<T> {
     /// Use [`CatalogOptions`] to preview changes with `dry_run`, guard against
     /// concurrent edits with `expected_version`, and authorize destructive changes with
     /// `allow_destructive`.
-    /// A stale version returns [`ErrorKind::Conflict`]; read the resource again and revise the
+    /// A stale version returns [`ErrorKind::ConditionNotMatch`]; read the resource again and revise the
     /// change.
     ///
     /// ```no_run
