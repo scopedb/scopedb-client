@@ -120,10 +120,11 @@ The JSON result format encodes cells as strings or null, with field metadata pro
 
 All asynchronous SDK operations return the concrete `Error` type. Its `kind()` classifies the failure and `operation()` identifies the public operation. HTTP errors use `{ "error": { "code": "...", "message": "...", "details": ... } }`, with optional `details`. `Error::code()` and `details()` preserve server codes and structured details, while `http_status()`, `request_id()`, and `retry_after()` expose transport diagnostics. Failed statements additionally expose `statement_details()`, `statement_timeout()`, and `diagnostic_annotations()`; append failures expose `append_details()`.
 
-After append retries, raw server details and HTTP diagnostics describe the last failed attempt, while `append_details().status` retains `AppendOutcome::Ambiguous` if any attempt had an ambiguous outcome. See the [error-handling guide][error-handling] for partial-progress accessors, `is_retryable()`, and the diagnostic source chain, and [Upgrade from 0.6 to 0.7][migration-0.7], [Upgrade from 0.5 to 0.6][migration-0.6], [Upgrade from 0.4 to 0.5][migration-0.5], or [Upgrade from 0.3 to 0.4][migration-0.4] for version upgrades.
+After append retries, raw server details and HTTP diagnostics describe the last failed attempt, while `append_details().status` retains `AppendOutcome::Ambiguous` if any attempt had an ambiguous outcome. See the [error-handling guide][error-handling] for partial-progress accessors, `is_retryable()`, and the diagnostic source chain, and [Upgrade from 0.7 to 0.8][migration-0.8], [Upgrade from 0.6 to 0.7][migration-0.7], [Upgrade from 0.5 to 0.6][migration-0.6], [Upgrade from 0.4 to 0.5][migration-0.5], or [Upgrade from 0.3 to 0.4][migration-0.4] for version upgrades.
 
 [write-rows]: ../README.md#write-rows
 [error-handling]: errors.md
+[migration-0.8]: migration-0.8.md
 [migration-0.7]: migration-0.7.md
 [migration-0.6]: migration-0.6.md
 [migration-0.5]: migration-0.5.md
