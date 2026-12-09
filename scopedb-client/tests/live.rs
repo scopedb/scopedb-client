@@ -29,6 +29,7 @@ use scopedb_client::CatalogTable;
 use scopedb_client::Client;
 use scopedb_client::DataType;
 use scopedb_client::ErrorKind;
+use scopedb_client::StatementCancelStatus;
 use scopedb_client::Value;
 use scopedb_client::reqwest;
 use uuid::Uuid;
@@ -65,6 +66,14 @@ async fn live_protocol() {
 }
 
 async fn check_protocol(client: Client, database: String, schema: String) {
+    let mut handle = client.statement("SELECT 1").submit().await.unwrap();
+    let cancel = handle.cancel().await.unwrap();
+    assert_eq!(cancel.statement_id, handle.statement_id());
+    assert!(matches!(
+        cancel.status,
+        StatementCancelStatus::Cancelled | StatementCancelStatus::Finished
+    ));
+
     client
         .catalog()
         .schema(&database, &schema)

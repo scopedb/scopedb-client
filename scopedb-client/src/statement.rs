@@ -20,7 +20,11 @@ use crate::Error;
 use crate::ErrorKind;
 use crate::ErrorOperation;
 use crate::ResultSet;
+use crate::StatementCancelResult;
+use crate::StatementCancelStatus;
 use crate::StatementStatus;
+use crate::protocol::DecodedStatementResponse;
+use crate::protocol::PendingChunkedFinished;
 use crate::protocol::StatementRequest;
 
 /// A ScopeQL statement builder.
@@ -41,9 +45,10 @@ impl Statement {
         self
     }
 
-    /// Submits the statement and returns a [`StatementHandle`] with the initial status snapshot.
+    /// Submits the statement and returns a [`StatementHandle`] for the server-assigned ID.
     ///
-    /// The server assigns the statement ID and returns it in the initial snapshot. If submission
+    /// For an immediate chunked result, [`StatementHandle::snapshot`] returns `None` until
+    /// [`StatementHandle::refresh`] or [`StatementHandle::wait`] fetches the chunks. If submission
     /// fails, [`Error::statement_id`] returns `None`. Reconcile possible effects before replaying
     /// a write unless [`Error::is_retryable`] returns `true`.
     pub async fn submit(self) -> Result<StatementHandle, Error> {
@@ -60,7 +65,7 @@ impl Statement {
             max_elapsed,
         } = self;
 
-        let snapshot = client
+        let response = client
             .submit_statement(StatementRequest {
                 statement,
                 timeout_seconds: max_elapsed.map(|v| v.as_secs_f64()),
@@ -68,10 +73,20 @@ impl Statement {
             })
             .await?;
 
+        let (statement_id, snapshot, pending_chunked) = match response {
+            DecodedStatementResponse::Status(snapshot) => {
+                (snapshot.statement_id().to_owned(), Some(snapshot), None)
+            }
+            DecodedStatementResponse::PendingChunked(manifest) => {
+                (manifest.statement_id.clone(), None, Some(manifest))
+            }
+        };
         Ok(StatementHandle {
             client,
-            statement_id: snapshot.statement_id().to_owned(),
-            snapshot: Some(snapshot),
+            statement_id,
+            snapshot,
+            pending_chunked,
+            cancel_result: None,
         })
     }
 
@@ -113,15 +128,19 @@ impl Statement {
 /// | Wait for results                                | [`wait`](Self::wait)         |
 /// | Request cancellation                            | [`cancel`](Self::cancel)     |
 ///
-/// Terminal statuses (`Finished`, `Failed`, `Cancelled`) are cached locally, so
+/// Full terminal snapshots (`Finished`, `Failed`, `Cancelled`) are cached locally, so
 /// subsequent calls to [`refresh`](Self::refresh), [`wait`](Self::wait), or
-/// [`cancel`](Self::cancel) return without another network request. Dropping a `refresh` or `wait`
+/// [`cancel`](Self::cancel) return without another network request. A cancellation response
+/// containing only the terminal outcome leaves the last full snapshot available through
+/// [`snapshot`](Self::snapshot). Dropping a `refresh` or `wait`
 /// future stops local waiting without cancelling execution on the server.
 #[derive(Debug)]
 pub struct StatementHandle {
     client: Client,
     statement_id: String,
     snapshot: Option<StatementStatus>,
+    pending_chunked: Option<PendingChunkedFinished>,
+    cancel_result: Option<StatementCancelResult>,
 }
 
 impl StatementHandle {
@@ -131,13 +150,15 @@ impl StatementHandle {
     }
 
     /// Returns the most recently observed [`StatementStatus`], if any, without
-    /// making a network request.
+    /// making a network request. An immediate chunked result has no snapshot until
+    /// [`refresh`](Self::refresh) or [`wait`](Self::wait) fetches all chunks.
     pub fn snapshot(&self) -> Option<&StatementStatus> {
         self.snapshot.as_ref()
     }
 
     /// Fetches and caches the latest [`StatementStatus`], or returns the cached
-    /// status if already terminal.
+    /// snapshot if already terminal. After a cancellation response containing only the
+    /// outcome, this fetches the full snapshot from the server.
     pub async fn refresh(&mut self) -> Result<&StatementStatus, Error> {
         if self
             .snapshot
@@ -150,24 +171,48 @@ impl StatementHandle {
                 .expect("terminal snapshot is present"));
         }
 
-        self.snapshot = Some(
-            self.client
-                .fetch_statement(&self.statement_id)
-                .await
-                .map_err(|error| error.set_statement_id(self.statement_id.clone()))?,
-        );
+        let status = if let Some(manifest) = self.pending_chunked.as_ref() {
+            self.client.hydrate_chunked_statement(manifest).await
+        } else {
+            self.client.fetch_statement(&self.statement_id).await
+        }
+        .map_err(|error| error.set_statement_id(self.statement_id.clone()))?;
+        if status.is_terminated() {
+            self.pending_chunked = None;
+            self.cancel_result = None;
+        }
+        self.snapshot = Some(status);
         Ok(self.snapshot.as_ref().expect("status was just assigned"))
     }
 
     /// Polls until the statement reaches a terminal state and returns its [`ResultSet`].
     ///
-    /// Returns [`ErrorKind::Cancelled`] if the statement was cancelled, or
-    /// normalizes a server execution failure into [`Error`] with
+    /// Returns [`ErrorKind::Cancelled`] without polling if cancellation was confirmed.
+    /// If cancellation reported a finished or failed outcome without a full snapshot,
+    /// fetches the full status for the result or failure details. Execution failures
+    /// return an [`Error`] with
     /// [`Error::statement_details`]. Retry transient polling errors by calling
     /// `wait` again on this handle.
     pub async fn wait(&mut self) -> Result<ResultSet, Error> {
         let mut delay = Duration::from_millis(5);
         let max_delay = Duration::from_secs(1);
+
+        if !self
+            .snapshot
+            .as_ref()
+            .is_some_and(StatementStatus::is_terminated)
+            && self
+                .cancel_result
+                .as_ref()
+                .is_some_and(|result| result.status == StatementCancelStatus::Cancelled)
+        {
+            return Err(Error::new(
+                ErrorKind::Cancelled,
+                ErrorOperation::WaitStatement,
+                format!("statement {} was cancelled", self.statement_id),
+            )
+            .set_statement_id(self.statement_id.clone()));
+        }
 
         loop {
             self.refresh()
@@ -205,22 +250,44 @@ impl StatementHandle {
         }
     }
 
-    /// Requests cancellation and caches the returned [`StatementStatus`].
+    /// Requests cancellation and returns the terminal [`StatementCancelResult`].
     ///
-    /// If the response status is still `Pending` or `Running`, call [`wait`](Self::wait)
-    /// to await termination. If execution finished or failed before cancellation
-    /// took effect, that terminal status is returned and cached.
-    pub async fn cancel(&mut self) -> Result<StatementStatus, Error> {
-        if let Some(status) = self.snapshot.as_ref().filter(|s| s.is_terminated()) {
-            return Ok(status.clone());
+    /// The result reports whether execution was cancelled, finished, or failed. A known
+    /// terminal outcome is returned without a request. When the server includes a full
+    /// terminal snapshot, it is cached for [`refresh`](Self::refresh) and [`wait`](Self::wait).
+    pub async fn cancel(&mut self) -> Result<StatementCancelResult, Error> {
+        let status = match &self.snapshot {
+            Some(StatementStatus::Finished(_)) => Some(StatementCancelStatus::Finished),
+            Some(StatementStatus::Failed(_)) => Some(StatementCancelStatus::Failed),
+            Some(StatementStatus::Cancelled(_)) => Some(StatementCancelStatus::Cancelled),
+            Some(StatementStatus::Pending(_) | StatementStatus::Running(_)) | None => None,
+        };
+        if let Some(status) = status {
+            return Ok(StatementCancelResult {
+                statement_id: self.statement_id.clone(),
+                status,
+            });
         }
-        let status = self
+        if self.pending_chunked.is_some() {
+            return Ok(StatementCancelResult {
+                statement_id: self.statement_id.clone(),
+                status: StatementCancelStatus::Finished,
+            });
+        }
+        if let Some(result) = &self.cancel_result {
+            return Ok(result.clone());
+        }
+        let (result, full_status) = self
             .client
             .cancel_statement(&self.statement_id)
             .await
             .map_err(|error| error.set_statement_id(self.statement_id.clone()))?;
-        self.snapshot = Some(status.clone());
-        Ok(status)
+        if let Some(status) = full_status {
+            self.snapshot = Some(status);
+        } else {
+            self.cancel_result = Some(result.clone());
+        }
+        Ok(result)
     }
 
     pub(crate) fn new(client: Client, statement_id: String) -> Self {
@@ -228,6 +295,8 @@ impl StatementHandle {
             client,
             statement_id,
             snapshot: None,
+            pending_chunked: None,
+            cancel_result: None,
         }
     }
 }

@@ -44,3 +44,59 @@ if let Err(error) = client.query("SELECT 1 AS ready").await {
 Code that parsed the identifier to inspect or log parts of it should key on the string instead. If you must recover the server-assigned UUID, split on the first `.` and parse that part; a restricted key still presents only its own statements, so an identifier accepted by `Client::statement_handle` always belongs to the key that created it.
 
 See the [HTTP protocol][http-statements] and [`Error`][error-handling] for statement lifecycle and recovery contracts.
+
+## Inspect statement cancellation outcomes
+
+`StatementHandle::cancel()` returns [`StatementCancelResult`] instead of [`StatementStatus`]:
+
+| In 0.6                                         | In 0.7                                                      |
+| ---------------------------------------------- | ----------------------------------------------------------- |
+| `handle.cancel().await?` -> `StatementStatus`  | `handle.cancel().await?` -> `StatementCancelResult`         |
+| Match `StatementStatus` variants after cancel  | Match `cancel.status` (`StatementCancelStatus`)             |
+| `handle.snapshot()` replaced by cancel payload | Preserved unless the server returns a full terminal snapshot |
+
+When the server responds with only `{ statement_id, status }`, `cancel()` caches the [`StatementCancelResult`] without clearing `handle.snapshot()`. Calling `handle.wait().await` then returns `ErrorKind::Cancelled` without an extra request for `StatementCancelStatus::Cancelled`, or fetches `GET /v1/statements/{statement_id}` to retrieve the [`ResultSet`] or execution failure for `Finished` or `Failed`; `handle.refresh().await` always fetches the full [`StatementStatus`] when a terminal snapshot has not been loaded yet:
+
+```rust,no_run
+use scopedb_client::StatementCancelStatus;
+
+# async fn example(client: scopedb_client::Client) -> Result<(), scopedb_client::Error> {
+let mut handle = client.statement("SELECT 1 AS ready").submit().await?;
+let cancel = handle.cancel().await?;
+match cancel.status {
+    StatementCancelStatus::Cancelled => println!("cancelled {}", cancel.statement_id),
+    StatementCancelStatus::Finished => {
+        let rows = handle.wait().await?;
+        println!("finished with {} rows", rows.num_rows());
+    }
+    StatementCancelStatus::Failed => {
+        let error = handle.wait().await.unwrap_err();
+        println!("failed: {}", error.message());
+    }
+}
+# Ok(())
+# }
+```
+
+## Handle immediate chunked snapshots after submission
+
+`Statement::submit()` remains admission-only even when the server finishes immediately with chunked result delivery (`"delivery": "chunked"`). In that case, `handle.snapshot()` returns `None` instead of fetching chunks during submission; call `handle.refresh().await?` or `handle.wait().await?` to download the chunks and populate `handle.snapshot()`:
+
+```rust,no_run
+# async fn example(client: scopedb_client::Client) -> Result<(), scopedb_client::Error> {
+let mut handle = client.statement("SELECT id FROM events").submit().await?;
+if handle.snapshot().is_none() {
+    let status = handle.refresh().await?;
+    println!("hydrated status: {}", status.statement_id());
+}
+let result = handle.wait().await?;
+println!("rows: {}", result.num_rows());
+# Ok(())
+# }
+```
+
+Calling `handle.cancel().await?` while chunks are still unhydrated resolves locally to `StatementCancelStatus::Finished` without making a network request.
+
+[`ResultSet`]: crate::ResultSet
+[`StatementCancelResult`]: crate::StatementCancelResult
+[`StatementStatus`]: crate::StatementStatus

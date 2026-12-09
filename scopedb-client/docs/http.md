@@ -90,9 +90,10 @@ NDJSON input is limited to signed 64-bit integers, even for `uint` columns and n
 ## Statements
 
 ```text
-POST /v1/statements?format=json
-GET  /v1/statements/{statement_id}?format=json
-POST /v1/statements/{statement_id}/cancel?format=json
+POST /v1/statements
+GET  /v1/statements/{statement_id}
+GET  /v1/statements/{statement_id}/chunks/{chunk_index}
+POST /v1/statements/{statement_id}/cancel
 ```
 
 A submission request is:
@@ -107,11 +108,11 @@ A submission request is:
 
 The server assigns `statement_id` when accepting a submission and returns HTTP 202 for `pending` or `running` executions and HTTP 200 for terminal executions. `StatementHandle::statement_id()` and post-submission failures expose that server-assigned identifier through `Error::statement_id()` so callers can inspect or resume waiting on the execution with `Client::statement_handle()`. The identifier is opaque, so pass it back unchanged. Failed submissions before a snapshot is received leave `Error::statement_id()` as `None`; only validated HTTP 429 admission refusals are classified as retryable, while 5xx, timeouts, and interrupted responses leave acceptance uncertain. `with_max_elapsed(Duration)` sets the positive `timeout_seconds` deadline covering queueing, preparation, and execution; omitted values use server defaults.
 
-All three endpoints return the same status family: `pending`, `running`, `finished`, `failed`, or `cancelled`. Each includes `statement_id`, `created_at`, and `progress` with `compute_seconds`. Finished responses contain `result_set`; failed responses contain `error: { code, message, details? }`.
+`POST /v1/statements` and `GET /v1/statements/{statement_id}` return the full status family: `pending`, `running`, `finished`, `failed`, or `cancelled`. Each includes `statement_id`, `created_at`, and `progress` with `compute_seconds`. Finished responses contain `result_set`; failed responses contain `error: { code, message, details? }`. `POST /v1/statements/{statement_id}/cancel` returns HTTP 200 with `{ "statement_id": "...", "status": "cancelled" | "finished" | "failed" }` (or a full terminal status snapshot on older servers).
 
-`snapshot()` returns the cached status, `refresh()` fetches an active statement once, and `wait()` polls to a terminal state. `cancel()` requests cancellation and caches the returned status; if the status is still `pending` or `running`, call `wait()` to observe termination (`ErrorKind::Cancelled`, or the finished result / execution failure if the statement completed first). Terminal states are cached locally and do not trigger another request. Dropping a waiting future stops local polling without cancelling server execution.
+`snapshot()` returns the cached full status, `refresh()` fetches the full status once, and `wait()` polls to a terminal state. `cancel()` requests cancellation and caches the returned `StatementCancelResult` (plus the full snapshot when the server provides one). If `cancel()` reports `StatementCancelStatus::Cancelled`, `wait()` returns `ErrorKind::Cancelled` without an extra status request, while `refresh()` still fetches the full `StatementStatus` if it has not been loaded yet. If `cancel()` reports `Finished` or `Failed` without a full snapshot, `refresh()` or `wait()` fetches `GET /v1/statements/{statement_id}` to retrieve the result set or failure details. Terminal snapshots are cached locally and do not trigger another request. Dropping a waiting future stops local polling without cancelling server execution.
 
-The JSON result format encodes cells as strings or null, with field metadata providing their types. `raw_rows()` preserves those wire cells. Use value or object conversions for typed values; duplicate field names are rejected by object conversion.
+The JSON result format encodes cells as strings or null, with field metadata providing their types. Finished `result_set` payloads use either inline delivery (`"delivery": "inline"` or omitted on older servers, carrying `rows`) or chunked delivery (`"delivery": "chunked"`, carrying a `chunks` manifest without `rows`). For chunked results, `refresh()` and `wait()` fetch each chunk sequentially via `GET /v1/statements/{statement_id}/chunks/{chunk_index}` (returning `{ "rows": [...] }`) and validate chunk row counts and column widths before exposing `StatementStatus::Finished`. `raw_rows()` preserves those wire cells. Use value or object conversions for typed values; duplicate field names are rejected by object conversion.
 
 ## Errors
 

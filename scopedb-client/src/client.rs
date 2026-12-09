@@ -35,12 +35,20 @@ use crate::ErrorKind;
 use crate::ErrorOperation;
 use crate::ResultSet;
 use crate::Statement;
+use crate::StatementCancelResult;
 use crate::StatementHandle;
 use crate::StatementStatus;
+use crate::StatementStatusFinished;
 use crate::Table;
+use crate::protocol::DecodedStatementResponse;
+use crate::protocol::PendingChunkedFinished;
+use crate::protocol::ResultSetData;
 use crate::protocol::StatementRequest;
+use crate::protocol::StatementResultSet;
 use crate::protocol::apply_response_metadata;
 use crate::protocol::decode_append_error;
+use crate::protocol::decode_cancel_response;
+use crate::protocol::decode_statement_chunk_response;
 use crate::protocol::decode_statement_response;
 
 const CLIENT_HEADER_VALUE: &str = concat!("scopedb-client/", env!("CARGO_PKG_VERSION"));
@@ -382,11 +390,10 @@ impl Client {
     pub(crate) async fn submit_statement(
         &self,
         request: StatementRequest,
-    ) -> Result<StatementStatus, Error> {
+    ) -> Result<DecodedStatementResponse, Error> {
         let url = self.make_url("v1/statements")?;
         let response = self
             .post_json(url, &request)?
-            .query(&[("format", request.format)])
             .headers(traceparent_headers())
             .send()
             .await
@@ -402,7 +409,7 @@ impl Client {
                 )
                 .set_source(err)
             })?;
-        decode_statement_response(response, ErrorOperation::SubmitStatement).await
+        decode_statement_response(response, ErrorOperation::SubmitStatement, None).await
     }
 
     #[fastrace::trace]
@@ -415,7 +422,6 @@ impl Client {
         let response = self
             .request(Method::GET, url)
             .headers(traceparent_headers())
-            .query(&[("format", "json")])
             .send()
             .await
             .map_err(|err| {
@@ -431,20 +437,90 @@ impl Client {
                 .set_source(err)
                 .with_transient_failure(true)
             })?;
-        decode_statement_response(response, ErrorOperation::RefreshStatement).await
+        match decode_statement_response(
+            response,
+            ErrorOperation::RefreshStatement,
+            Some(statement_id),
+        )
+        .await?
+        {
+            DecodedStatementResponse::Status(status) => Ok(status),
+            DecodedStatementResponse::PendingChunked(manifest) => {
+                self.hydrate_chunked_statement(&manifest).await
+            }
+        }
+    }
+
+    pub(crate) async fn hydrate_chunked_statement(
+        &self,
+        manifest: &PendingChunkedFinished,
+    ) -> Result<StatementStatus, Error> {
+        let mut rows = Vec::new();
+        for (index, chunk) in manifest.chunks.iter().enumerate() {
+            rows.extend(
+                self.fetch_statement_chunk(
+                    &manifest.statement_id,
+                    index,
+                    chunk.num_rows,
+                    manifest.metadata.fields.len(),
+                )
+                .await?,
+            );
+        }
+        Ok(StatementStatus::Finished(
+            StatementStatusFinished::from_parts(
+                manifest.statement_id.clone(),
+                manifest.created_at,
+                manifest.progress.clone(),
+                StatementResultSet {
+                    metadata: manifest.metadata.clone(),
+                    data: ResultSetData::Json { rows },
+                },
+            ),
+        ))
+    }
+
+    async fn fetch_statement_chunk(
+        &self,
+        statement_id: &str,
+        chunk_index: usize,
+        expected_rows: usize,
+        expected_cols: usize,
+    ) -> Result<Vec<Vec<Option<String>>>, Error> {
+        let url = self.make_url(&format!(
+            "v1/statements/{statement_id}/chunks/{chunk_index}"
+        ))?;
+        let response = self
+            .request(Method::GET, url)
+            .headers(traceparent_headers())
+            .send()
+            .await
+            .map_err(|err| {
+                Error::new(
+                    if err.is_timeout() {
+                        ErrorKind::Timeout
+                    } else {
+                        ErrorKind::Unavailable
+                    },
+                    ErrorOperation::RefreshStatement,
+                    format!("failed to fetch statement {statement_id} chunk {chunk_index}"),
+                )
+                .set_source(err)
+                .with_transient_failure(true)
+            })?;
+        decode_statement_chunk_response(response, chunk_index, expected_rows, expected_cols).await
     }
 
     #[fastrace::trace]
     pub(crate) async fn cancel_statement(
         &self,
         statement_id: &str,
-    ) -> Result<StatementStatus, Error> {
+    ) -> Result<(StatementCancelResult, Option<StatementStatus>), Error> {
         let path = format!("v1/statements/{statement_id}/cancel");
         let url = self.make_url(&path)?;
         let response = self
             .request(Method::POST, url)
             .headers(traceparent_headers())
-            .query(&[("format", "json")])
             .send()
             .await
             .map_err(|err| {
@@ -460,7 +536,7 @@ impl Client {
                 .set_source(err)
                 .with_transient_failure(true)
             })?;
-        decode_statement_response(response, ErrorOperation::CancelStatement).await
+        decode_cancel_response(response, statement_id).await
     }
 
     #[track_caller]

@@ -109,6 +109,8 @@ pub use self::protocol::AppendOutcome;
 pub use self::protocol::AppendRowError;
 pub use self::protocol::AppendRowsResult;
 pub use self::protocol::DataType;
+pub use self::protocol::StatementCancelResult;
+pub use self::protocol::StatementCancelStatus;
 pub use self::protocol::StatementErrorDetails;
 pub use self::protocol::StatementEstimatedProgress;
 pub use self::protocol::StatementProgress;

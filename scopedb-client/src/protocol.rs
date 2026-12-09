@@ -17,6 +17,7 @@ use std::str::FromStr;
 use std::time::Duration;
 use std::time::SystemTime;
 
+use bytes::Bytes;
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
 use serde::Deserialize;
@@ -192,10 +193,173 @@ fn valid_http_error_code(code: &str, status: StatusCode) -> bool {
     status.as_u16() == expected
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ResultSetChunk {
+    pub num_rows: usize,
+    #[expect(dead_code, reason = "required by the chunk manifest wire format")]
+    pub uncompressed_bytes: u64,
+}
+
+#[derive(Debug)]
+pub struct PendingChunkedFinished {
+    pub statement_id: String,
+    pub created_at: jiff::Timestamp,
+    pub progress: StatementEstimatedProgress,
+    pub metadata: ResultSetMetadata,
+    pub chunks: Vec<ResultSetChunk>,
+}
+
+pub enum DecodedStatementResponse {
+    Status(StatementStatus),
+    PendingChunked(PendingChunkedFinished),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum WireStatementStatus {
+    Pending(StatementStatusPending),
+    Running(StatementStatusRunning),
+    Failed(StatementStatusFailed),
+    Cancelled(StatementStatusCancelled),
+    Finished {
+        statement_id: String,
+        created_at: jiff::Timestamp,
+        progress: StatementEstimatedProgress,
+        result_set: WireResultSet,
+    },
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Delivery {
+    #[default]
+    Inline,
+    Chunked,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "format", rename_all = "snake_case")]
+enum WireResultSet {
+    Json {
+        metadata: ResultSetMetadata,
+        #[serde(default)]
+        delivery: Delivery,
+        #[serde(default)]
+        rows: Option<Vec<Vec<Option<String>>>>,
+        #[serde(default)]
+        chunks: Option<Vec<ResultSetChunk>>,
+    },
+}
+
 pub async fn decode_statement_response(
     r: reqwest::Response,
     operation: ErrorOperation,
-) -> Result<StatementStatus, Error> {
+    expected_statement_id: Option<&str>,
+) -> Result<DecodedStatementResponse, Error> {
+    let (response, code, headers) = decode_statement_body(r, operation).await?;
+    let invalid = |message| {
+        apply_response_metadata(
+            Error::new(ErrorKind::InvalidResponse, operation, message),
+            code,
+            &headers,
+        )
+    };
+    if let Some(expected_id) = expected_statement_id {
+        let actual_id = match &response {
+            WireStatementStatus::Pending(s) => s.statement_id.as_str(),
+            WireStatementStatus::Running(s) => s.statement_id.as_str(),
+            WireStatementStatus::Failed(s) => s.statement_id.as_str(),
+            WireStatementStatus::Cancelled(s) => s.statement_id.as_str(),
+            WireStatementStatus::Finished { statement_id, .. } => statement_id.as_str(),
+        };
+        if actual_id != expected_id {
+            return Err(invalid("statement response ID does not match handle"));
+        }
+    }
+    let status = match response {
+        WireStatementStatus::Pending(s) => StatementStatus::Pending(s),
+        WireStatementStatus::Running(s) => StatementStatus::Running(s),
+        WireStatementStatus::Failed(s) => StatementStatus::Failed(s),
+        WireStatementStatus::Cancelled(s) => StatementStatus::Cancelled(s),
+        WireStatementStatus::Finished {
+            statement_id,
+            created_at,
+            progress,
+            result_set:
+                WireResultSet::Json {
+                    metadata,
+                    delivery,
+                    rows,
+                    chunks,
+                },
+        } => match (delivery, rows, chunks) {
+            (Delivery::Inline, Some(rows), None) => {
+                StatementStatus::Finished(StatementStatusFinished::from_parts(
+                    statement_id,
+                    created_at,
+                    progress,
+                    StatementResultSet {
+                        metadata,
+                        data: ResultSetData::Json { rows },
+                    },
+                ))
+            }
+            (Delivery::Chunked, None, Some(chunks)) => {
+                let total = chunks
+                    .iter()
+                    .try_fold(0usize, |total, chunk| total.checked_add(chunk.num_rows));
+                if total != Some(metadata.num_rows) {
+                    return Err(invalid("chunk row counts do not match result set metadata"));
+                }
+                return Ok(DecodedStatementResponse::PendingChunked(
+                    PendingChunkedFinished {
+                        statement_id,
+                        created_at,
+                        progress,
+                        metadata,
+                        chunks,
+                    },
+                ));
+            }
+            _ => return Err(invalid("result set rows and chunks do not match delivery")),
+        },
+    };
+    Ok(DecodedStatementResponse::Status(status))
+}
+
+pub async fn decode_statement_chunk_response(
+    r: reqwest::Response,
+    chunk_index: usize,
+    expected_rows: usize,
+    expected_cols: usize,
+) -> Result<Vec<Vec<Option<String>>>, Error> {
+    #[derive(Deserialize)]
+    struct ChunkBody {
+        rows: Vec<Vec<Option<String>>>,
+    }
+
+    let operation = ErrorOperation::RefreshStatement;
+    let (ChunkBody { rows }, code, headers) = decode_statement_body(r, operation).await?;
+    if rows.len() != expected_rows || rows.iter().any(|row| row.len() != expected_cols) {
+        return Err(apply_response_metadata(
+            Error::new(
+                ErrorKind::InvalidResponse,
+                operation,
+                format!(
+                    "chunk {chunk_index} must contain {expected_rows} rows of {expected_cols} columns"
+                ),
+            ),
+            code,
+            &headers,
+        ));
+    }
+    Ok(rows)
+}
+
+async fn read_statement_payload(
+    r: reqwest::Response,
+    operation: ErrorOperation,
+) -> Result<(Bytes, StatusCode, HeaderMap), Error> {
     let code = r.status();
     let headers = r.headers().clone();
     let payload = r.bytes().await.map_err(|err| {
@@ -208,27 +372,78 @@ pub async fn decode_statement_response(
             operation,
             "failed to read response body",
         )
-        .set_source(err);
-        let error = error.with_transient_failure(operation != ErrorOperation::SubmitStatement);
+        .set_source(err)
+        .with_transient_failure(operation != ErrorOperation::SubmitStatement);
         apply_response_metadata(error, code, &headers)
     })?;
-    if code.is_success() {
-        let result = serde_json::from_slice(&payload).map_err(|err| {
-            apply_response_metadata(
-                Error::new(
-                    ErrorKind::InvalidResponse,
-                    operation,
-                    "failed to decode response body",
-                )
-                .set_source(err),
-                code,
-                &headers,
-            )
-        })?;
-        return Ok(result);
+    if !code.is_success() {
+        return Err(decode_http_error(code, &headers, &payload, operation));
     }
+    Ok((payload, code, headers))
+}
 
-    Err(decode_http_error(code, &headers, &payload, operation))
+fn decode_json_payload<T: serde::de::DeserializeOwned>(
+    payload: &[u8],
+    code: StatusCode,
+    headers: &HeaderMap,
+    operation: ErrorOperation,
+    message: &'static str,
+) -> Result<T, Error> {
+    serde_json::from_slice(payload).map_err(|err| {
+        apply_response_metadata(
+            Error::new(ErrorKind::InvalidResponse, operation, message).set_source(err),
+            code,
+            headers,
+        )
+    })
+}
+
+async fn decode_statement_body<T: serde::de::DeserializeOwned>(
+    r: reqwest::Response,
+    operation: ErrorOperation,
+) -> Result<(T, StatusCode, HeaderMap), Error> {
+    let (payload, code, headers) = read_statement_payload(r, operation).await?;
+    let result = decode_json_payload(
+        &payload,
+        code,
+        &headers,
+        operation,
+        "failed to decode response body",
+    )?;
+    Ok((result, code, headers))
+}
+
+pub async fn decode_cancel_response(
+    r: reqwest::Response,
+    statement_id: &str,
+) -> Result<(StatementCancelResult, Option<StatementStatus>), Error> {
+    let operation = ErrorOperation::CancelStatement;
+    let (payload, code, headers) = read_statement_payload(r, operation).await?;
+    let result: StatementCancelResult = decode_json_payload(
+        &payload,
+        code,
+        &headers,
+        operation,
+        "failed to decode cancel response",
+    )?;
+    if result.statement_id != statement_id {
+        return Err(apply_response_metadata(
+            Error::new(
+                ErrorKind::InvalidResponse,
+                operation,
+                format!(
+                    "cancel response statement_id {} did not match {statement_id}",
+                    result.statement_id
+                ),
+            ),
+            code,
+            &headers,
+        ));
+    }
+    let full_status = serde_json::from_slice::<StatementStatus>(&payload)
+        .ok()
+        .filter(StatementStatus::is_terminated);
+    Ok((result, full_status))
 }
 
 pub fn decode_http_error(
@@ -347,6 +562,23 @@ pub struct StatementRequest {
     pub format: &'static str,
 }
 
+/// Terminal status reported when cancelling a statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatementCancelStatus {
+    Cancelled,
+    Finished,
+    Failed,
+}
+
+/// Result returned by [`StatementHandle::cancel`](crate::StatementHandle::cancel).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatementCancelResult {
+    pub statement_id: String,
+    pub status: StatementCancelStatus,
+}
+
 /// Execution status snapshot of a submitted statement.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "status")]
@@ -396,6 +628,20 @@ impl StatementStatusFinished {
     /// Returns the decoded [`ResultSet`].
     pub fn result_set(&self) -> ResultSet {
         ResultSet::from_statement_result_set(self.result_set.clone())
+    }
+
+    pub(crate) fn from_parts(
+        statement_id: String,
+        created_at: jiff::Timestamp,
+        progress: StatementEstimatedProgress,
+        result_set: StatementResultSet,
+    ) -> Self {
+        Self {
+            statement_id,
+            created_at,
+            progress,
+            result_set,
+        }
     }
 }
 
