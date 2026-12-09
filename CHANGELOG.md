@@ -8,26 +8,26 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 
 ### Breaking Changes
 
-* Split `ErrorKind::ConditionNotMatch` (HTTP `412 precondition_failed`) from `ErrorKind::Conflict` (HTTP `409 conflict`) so callers can distinguish optimistic-concurrency version mismatches from server-side state conflicts directly via `Error::kind()`. See [Upgrade from 0.7 to 0.8](scopedb-client/docs/migration-0.8.md#distinguish-condition-mismatches-from-conflicts).
-* Remove `Table::drop()`, which relied on legacy `DROP TABLE` SQL statements disabled by default on modern ScopeDB servers. Use `table.catalog().delete(CatalogOptions { allow_destructive: true, ..Default::default() })` instead. See [Upgrade from 0.7 to 0.8](scopedb-client/docs/migration-0.8.md#replace-the-removed-table-drop-helper).
-* Require the modern `{"error": {"code", "message", "details?"}}` HTTP error envelope and remove legacy `AppendRowError`, `AppendErrorDetails::row_errors`, and `AppendErrorDetails::row_errors_truncated`. See [Upgrade from 0.7 to 0.8](scopedb-client/docs/migration-0.8.md#require-the-modern-error-envelope).
-* Remove legacy `"log"` string shorthand compatibility in `CatalogColumnIndex` deserialization; omit `analyzer` or pass `null`/`{}` for the default analyzer, or `{"patterns": [...]}` for custom patterns. See [Upgrade from 0.7 to 0.8](scopedb-client/docs/migration-0.8.md#remove-the-log-analyzer-shorthand).
-* Remove legacy full-snapshot decoding from `StatementHandle::cancel()`; call `StatementHandle::refresh()` or `StatementHandle::wait()` after cancellation to fetch full terminal details. See [Upgrade from 0.7 to 0.8](scopedb-client/docs/migration-0.8.md#fetch-full-details-after-cancel).
+* Split `ErrorKind::ConditionNotMatch` (HTTP `412 precondition_failed`) from `ErrorKind::Conflict` (HTTP `409 conflict`) so callers can distinguish optimistic-concurrency version mismatches from server-side state conflicts directly via `Error::kind()`.
+* Remove `Table::drop()`, which relied on legacy `DROP TABLE` SQL statements disabled by default on modern ScopeDB servers. Use `table.catalog().delete(CatalogOptions { allow_destructive: true, ..Default::default() })` instead.
+* Require the modern `{"error": {"code", "message", "details?"}}` HTTP error envelope and remove legacy `AppendRowError`, `AppendErrorDetails::row_errors`, and `AppendErrorDetails::row_errors_truncated`.
+* Remove legacy `"log"` string shorthand compatibility in `CatalogColumnIndex` deserialization; omit `analyzer` or pass `null`/`{}` for the default analyzer, or `{"patterns": [...]}` for custom patterns.
+* Remove legacy full-snapshot decoding from `StatementHandle::cancel()`; call `StatementHandle::refresh()` or `StatementHandle::wait()` after cancellation to fetch full terminal details.
 
 ### New Features
 
 * Add defensively validated optional error views `Error::statement_timeout()` (`StatementTimeoutDetails`) and `Error::diagnostic_annotations()` (`DiagnosticAnnotation`), plus advisory `Error::is_transient()`.
-
-### Bug Fixes
-
-* Respect server `Retry-After` as a floor in append retry backoff instead of clamping it down to `max_backoff`.
-* Accept modern `401 unauthorized` and `403 forbidden` HTTP error responses instead of classifying `unauthorized` as `ErrorKind::InvalidResponse`.
 
 ### Improvements
 
 * Record inner operations as `called` context when wrapping errors into an outer `ErrorOperation` (such as `ExecuteStatement` wrapping `WaitStatement`).
 * Map statement `"forbidden"` execution errors to `ErrorKind::PermissionDenied` and remove legacy-only statement error code mappings.
 * Stop sending the legacy `X-ScopeDB-Uncompressed-Content-Length` header on statement requests.
+
+### Bug Fixes
+
+* Respect server `Retry-After` as a floor in append retry backoff instead of clamping it down to `max_backoff`.
+* Accept modern `401 unauthorized` and `403 forbidden` HTTP error responses instead of classifying `unauthorized` as `ErrorKind::InvalidResponse`.
 
 ## v0.7.0 (2026-12-09)
 
