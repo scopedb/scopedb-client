@@ -86,4 +86,3 @@ jobs:
         run: cargo +1.91.0 publish --package scopedb-client --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-
