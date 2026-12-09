@@ -272,8 +272,6 @@ fn preserve_ambiguous_outcome(error: Error, saw_ambiguous: bool) -> Error {
         .cloned()
         .unwrap_or(AppendErrorDetails {
             status: AppendOutcome::Ambiguous,
-            row_errors: Vec::new(),
-            row_errors_truncated: false,
         });
     details.status = AppendOutcome::Ambiguous;
     error
@@ -293,6 +291,6 @@ fn next_backoff(current: Duration, max_backoff: Duration) -> Duration {
 
 fn retry_delay(backoff: Duration, error: &Error, max_backoff: Duration) -> Duration {
     backoff
-        .max(error.retry_after().unwrap_or(Duration::ZERO))
         .min(max_backoff)
+        .max(error.retry_after().unwrap_or(Duration::ZERO))
 }

@@ -349,8 +349,9 @@ impl AppendStreamBuilder {
         self
     }
 
-    /// Sets the maximum retry delay, capping exponential backoff and `Retry-After` headers (default
-    /// 5 s).
+    /// Sets the maximum retry delay for exponential backoff (default 5 s).
+    ///
+    /// A server `Retry-After` delay is treated as a floor and may exceed this maximum.
     pub fn max_backoff(mut self, max_backoff: Duration) -> Self {
         self.options.retry.max_backoff = max_backoff;
         self
@@ -1640,8 +1641,6 @@ where
     let mut error = Error::new(ErrorKind::Internal, ErrorOperation::Append, message)
         .set_append_details(AppendErrorDetails {
             status: AppendOutcome::Ambiguous,
-            row_errors: Vec::new(),
-            row_errors_truncated: false,
         });
     if let Some(source) = source {
         error = error.set_source(source);

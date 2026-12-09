@@ -142,7 +142,6 @@ where
 {
     match serde_json::Value::deserialize(deserializer)? {
         serde_json::Value::Null => Ok(None),
-        serde_json::Value::String(name) if name == "log" => Ok(None),
         serde_json::Value::Object(fields) if fields.is_empty() => Ok(None),
         value @ serde_json::Value::Object(_) => serde_json::from_value(value)
             .map(Some)
@@ -598,8 +597,8 @@ impl<T: Serialize + DeserializeOwned> CatalogResource<T> {
     /// Use [`CatalogOptions`] to preview changes with `dry_run`, guard against
     /// concurrent edits with `expected_version`, and authorize destructive changes with
     /// `allow_destructive`.
-    /// A stale version returns [`ErrorKind::Conflict`]; read the resource again and revise the
-    /// change.
+    /// A stale version returns [`ErrorKind::ConditionNotMatch`]; read the resource again and revise
+    /// the change.
     ///
     /// ```no_run
     /// use scopedb_client::CatalogOptions;

@@ -146,7 +146,7 @@ async fn check_protocol(client: Client, database: String, schema: String) {
         Some(reqwest::StatusCode::PRECONDITION_FAILED)
     );
     assert_eq!(conflict.code(), Some("precondition_failed"));
-    assert_eq!(conflict.kind(), ErrorKind::Conflict);
+    assert_eq!(conflict.kind(), ErrorKind::ConditionNotMatch);
     assert_eq!(
         conflict.catalog_outcome(),
         Some(CatalogMutationOutcome::Rejected)
@@ -181,9 +181,17 @@ fn client() -> Client {
     if let Ok(api_key) = env::var("SCOPEDB_API_KEY") {
         builder = builder.api_key(api_key);
     }
-    if let Ok(tenant_id) = env::var("SCOPEDB_TENANT_ID") {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert("X-ScopeDB-Tenant-Id", tenant_id.parse().unwrap());
+    let mut headers = reqwest::header::HeaderMap::new();
+    for (env_var, header_name) in [
+        ("SCOPEDB_TENANT_ID", "X-ScopeDB-Tenant-Id"),
+        ("SCOPEDB_PRINCIPAL", "X-ScopeDB-Principal"),
+        ("SCOPEDB_POLICY", "X-ScopeDB-Policy"),
+    ] {
+        if let Ok(value) = env::var(env_var) {
+            headers.insert(header_name, value.parse().unwrap());
+        }
+    }
+    if !headers.is_empty() {
         builder = builder.http_client(
             reqwest::Client::builder()
                 .default_headers(headers)
