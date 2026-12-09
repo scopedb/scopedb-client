@@ -4,13 +4,15 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 
 ## Unreleased
 
+## v0.8.0 (2026-12-09)
+
 ### Breaking Changes
 
-* Split `ErrorKind::ConditionNotMatch` (HTTP `412 precondition_failed`) from `ErrorKind::Conflict` (HTTP `409 conflict`) so callers can distinguish optimistic-concurrency version mismatches from server-side state conflicts directly via `Error::kind()`.
-* Remove `Table::drop()`, which relied on legacy `DROP TABLE` SQL statements disabled by default on modern ScopeDB servers. Use `table.catalog().delete(CatalogOptions { allow_destructive: true, ..Default::default() })` instead.
-* Require the modern `{"error": {"code", "message", "details?"}}` HTTP error envelope and remove legacy `AppendRowError`, `AppendErrorDetails::row_errors`, and `AppendErrorDetails::row_errors_truncated`.
-* Remove legacy `"log"` string shorthand compatibility in `CatalogColumnIndex` deserialization; omit `analyzer` or pass `null`/`{}` for the default analyzer, or `{"patterns": [...]}` for custom patterns.
-* Remove legacy full-snapshot decoding from `StatementHandle::cancel()`; call `StatementHandle::refresh()` or `StatementHandle::wait()` after cancellation to fetch full terminal details.
+* Split `ErrorKind::ConditionNotMatch` (HTTP `412 precondition_failed`) from `ErrorKind::Conflict` (HTTP `409 conflict`) so callers can distinguish optimistic-concurrency version mismatches from server-side state conflicts directly via `Error::kind()`. See [Upgrade from 0.7 to 0.8](scopedb-client/docs/migration-0.8.md#distinguish-condition-mismatches-from-conflicts).
+* Remove `Table::drop()`, which relied on legacy `DROP TABLE` SQL statements disabled by default on modern ScopeDB servers. Use `table.catalog().delete(CatalogOptions { allow_destructive: true, ..Default::default() })` instead. See [Upgrade from 0.7 to 0.8](scopedb-client/docs/migration-0.8.md#replace-the-removed-table-drop-helper).
+* Require the modern `{"error": {"code", "message", "details?"}}` HTTP error envelope and remove legacy `AppendRowError`, `AppendErrorDetails::row_errors`, and `AppendErrorDetails::row_errors_truncated`. See [Upgrade from 0.7 to 0.8](scopedb-client/docs/migration-0.8.md#require-the-modern-error-envelope).
+* Remove legacy `"log"` string shorthand compatibility in `CatalogColumnIndex` deserialization; omit `analyzer` or pass `null`/`{}` for the default analyzer, or `{"patterns": [...]}` for custom patterns. See [Upgrade from 0.7 to 0.8](scopedb-client/docs/migration-0.8.md#remove-the-log-analyzer-shorthand).
+* Remove legacy full-snapshot decoding from `StatementHandle::cancel()`; call `StatementHandle::refresh()` or `StatementHandle::wait()` after cancellation to fetch full terminal details. See [Upgrade from 0.7 to 0.8](scopedb-client/docs/migration-0.8.md#fetch-full-details-after-cancel).
 
 ### New Features
 
