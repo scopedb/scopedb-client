@@ -23,7 +23,6 @@ use reqwest::header::HeaderMap;
 use serde::Deserialize;
 use serde::Deserializer;
 use serde::Serialize;
-use serde::de::Visitor;
 
 use crate::Error;
 use crate::ErrorKind;
@@ -210,51 +209,22 @@ enum WireStatementStatus {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Delivery {
+    #[default]
     Inline,
     Chunked,
 }
 
-/// Decodes a field that may be absent, but not explicitly `null`.
-///
-/// Combined with `#[serde(default)]`, a missing key stays `None` while a
-/// present key must carry a payload. Neither an absent tag nor an absent
-/// payload may be spelled `null` on the wire.
-fn deserialize_non_null_option<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+// With `#[serde(default)]` a missing key stays `None`; a present key goes
+// through this deserializer, so an explicit `null` fails in `T`.
+fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     T: Deserialize<'de>,
     D: Deserializer<'de>,
 {
-    struct NonNullOption<T>(std::marker::PhantomData<T>);
-
-    impl<'de, T> Visitor<'de> for NonNullOption<T>
-    where
-        T: Deserialize<'de>,
-    {
-        type Value = Option<T>;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("a non-null value")
-        }
-
-        fn visit_none<E>(self) -> Result<Self::Value, E>
-        where
-            E: serde::de::Error,
-        {
-            Err(E::custom("value must not be null"))
-        }
-
-        fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-        where
-            D: Deserializer<'de>,
-        {
-            T::deserialize(deserializer).map(Some)
-        }
-    }
-
-    deserializer.deserialize_option(NonNullOption(std::marker::PhantomData))
+    T::deserialize(deserializer).map(Some)
 }
 
 // The upstream delivery variants carry mutually exclusive `rows`/`chunks`
@@ -267,12 +237,11 @@ where
 enum WireResultSet {
     Json {
         metadata: ResultSetMetadata,
-        // Missing means inline.
-        #[serde(default, deserialize_with = "deserialize_non_null_option")]
-        delivery: Option<Delivery>,
-        #[serde(default, deserialize_with = "deserialize_non_null_option")]
+        #[serde(default)]
+        delivery: Delivery,
+        #[serde(default, deserialize_with = "deserialize_some")]
         rows: Option<Vec<Vec<Option<String>>>>,
-        #[serde(default, deserialize_with = "deserialize_non_null_option")]
+        #[serde(default, deserialize_with = "deserialize_some")]
         chunks: Option<Vec<ResultSetChunk>>,
     },
 }
@@ -319,7 +288,7 @@ pub async fn decode_statement_response(
                     chunks,
                 },
         } => match (delivery, rows, chunks) {
-            (None | Some(Delivery::Inline), Some(rows), None) => {
+            (Delivery::Inline, Some(rows), None) => {
                 StatementStatus::Finished(StatementStatusFinished::from_parts(
                     statement_id,
                     created_at,
@@ -330,7 +299,7 @@ pub async fn decode_statement_response(
                     },
                 ))
             }
-            (Some(Delivery::Chunked), None, Some(chunks)) => {
+            (Delivery::Chunked, None, Some(chunks)) => {
                 let total = chunks
                     .iter()
                     .try_fold(0usize, |total, chunk| total.checked_add(chunk.num_rows));

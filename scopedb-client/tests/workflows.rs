@@ -451,6 +451,7 @@ async fn statement_inline_delivery_decodes_on_submit_and_poll() {
             if explicit {
                 body["result_set"]["delivery"] = json!("inline");
             }
+            body["result_set"]["future_extension"] = json!({"ttl_seconds": 30});
             let mut replies = Vec::new();
             if !immediate {
                 replies.push(Reply::json(202, statement(json!(STATEMENT_ID), "pending")));
@@ -490,10 +491,13 @@ async fn statement_chunked_delivery_fetches_in_order_and_caches_complete_results
                 replies.push(Reply::json(202, statement(json!(STATEMENT_ID), "running")));
             }
             if empty {
-                let body = chunked_result(&[], 0);
+                let mut body = chunked_result(&[], 0);
+                body["result_set"]["future_extension"] = json!(true);
                 replies.push(Reply::json(200, body));
             } else {
-                replies.push(Reply::json(200, chunked_result(&[2, 1], 3)));
+                let mut body = chunked_result(&[2, 1], 3);
+                body["result_set"]["future_extension"] = json!(true);
+                replies.push(Reply::json(200, body));
                 replies.push(Reply::json(200, json!({"rows": [["first"], [null]]})));
                 replies.push(Reply::json(200, json!({"rows": [["last"]]})));
             }
@@ -542,23 +546,62 @@ async fn statement_chunked_delivery_fetches_in_order_and_caches_complete_results
 #[tokio::test]
 async fn statement_delivery_rejects_invalid_manifests() {
     for (delivery, format, rows, chunks, num_rows) in [
-        ("chunked", "json", None, Some(vec![1]), 2),
-        ("chunked", "json", None, Some(vec![usize::MAX, 1]), 0),
-        ("chunked", "json", Some(json!([])), Some(vec![]), 0),
-        ("chunked", "json", Some(json!(null)), Some(vec![]), 0),
-        ("chunked", "json", None, None, 0),
-        ("inline", "json", Some(json!([])), Some(vec![]), 0),
-        ("inline", "json", Some(json!(null)), None, 0),
-        ("inline", "json", None, None, 0),
-        ("external", "json", Some(json!([])), None, 0),
-        ("chunked", "arrow", None, Some(vec![]), 0),
+        (
+            json!("chunked"),
+            "json",
+            None,
+            Some(json!([{"num_rows": 1, "uncompressed_bytes": 32}])),
+            2,
+        ),
+        (
+            json!("chunked"),
+            "json",
+            None,
+            Some(
+                json!([{"num_rows": usize::MAX, "uncompressed_bytes": 32}, {"num_rows": 1, "uncompressed_bytes": 32}]),
+            ),
+            0,
+        ),
+        (
+            json!("chunked"),
+            "json",
+            Some(json!([])),
+            Some(json!([])),
+            0,
+        ),
+        (
+            json!("chunked"),
+            "json",
+            Some(json!(null)),
+            Some(json!([])),
+            0,
+        ),
+        (json!("chunked"), "json", None, None, 0),
+        (json!("inline"), "json", Some(json!([])), Some(json!([])), 0),
+        (
+            json!("inline"),
+            "json",
+            Some(json!([])),
+            Some(json!(null)),
+            0,
+        ),
+        (json!("inline"), "json", Some(json!(null)), None, 0),
+        (json!("inline"), "json", None, None, 0),
+        (json!(null), "json", Some(json!([])), None, 0),
+        (json!("external"), "json", Some(json!([])), None, 0),
+        (json!("chunked"), "arrow", None, Some(json!([])), 0),
     ] {
-        let mut body = chunked_result(chunks.as_deref().unwrap_or_default(), num_rows);
+        let mut body = chunked_result(&[], num_rows);
         let result = body["result_set"].as_object_mut().unwrap();
-        result.insert("delivery".into(), json!(delivery));
+        result.insert("delivery".into(), delivery);
         result.insert("format".into(), json!(format));
-        if chunks.is_none() {
-            result.remove("chunks");
+        match chunks {
+            Some(chunks) => {
+                result.insert("chunks".into(), chunks);
+            }
+            None => {
+                result.remove("chunks");
+            }
         }
         if let Some(rows) = rows {
             result.insert("rows".into(), rows);
@@ -576,69 +619,6 @@ async fn statement_delivery_rejects_invalid_manifests() {
         assert_eq!(error.kind(), ErrorKind::InvalidResponse);
         assert_eq!(error.operation(), ErrorOperation::SubmitStatement);
         assert_eq!(error.request_id(), Some("manifest"));
-    }
-}
-
-#[tokio::test]
-async fn statement_delivery_ignores_unknown_fields_and_rejects_explicit_nulls() {
-    // Additive result_set extensions from newer servers stay forward compatible.
-    for (body, replies) in [
-        (
-            {
-                let mut body = finished(json!(STATEMENT_ID));
-                body["result_set"]["future_extension"] = json!({"ttl_seconds": 30});
-                body
-            },
-            vec![],
-        ),
-        (
-            {
-                let mut body = chunked_result(&[1], 1);
-                body["result_set"]["future_extension"] = json!(true);
-                body
-            },
-            vec![json!({"rows": [["first"]]})],
-        ),
-    ] {
-        let mut replies: Vec<Reply> = replies
-            .into_iter()
-            .map(|body| Reply::json(200, body))
-            .collect();
-        replies.insert(0, Reply::json(200, body));
-        let server = statement_replies(replies).await;
-        let result = server
-            .client()
-            .statement("SELECT label FROM events")
-            .execute()
-            .await
-            .unwrap();
-        assert!(!result.to_values().unwrap().is_empty());
-    }
-
-    // Only a missing `delivery` reads as inline; explicit nulls are not
-    // absent payloads in either delivery mode.
-    for body in [
-        {
-            let mut body = finished(json!(STATEMENT_ID));
-            body["result_set"]["delivery"] = json!(null);
-            body
-        },
-        {
-            let mut body = finished(json!(STATEMENT_ID));
-            body["result_set"]["delivery"] = json!("inline");
-            body["result_set"]["chunks"] = json!(null);
-            body
-        },
-    ] {
-        let server = statement_replies(vec![Reply::json(200, body)]).await;
-        let error = server
-            .client()
-            .statement("SELECT label FROM events")
-            .submit()
-            .await
-            .unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::InvalidResponse);
-        assert_eq!(error.operation(), ErrorOperation::SubmitStatement);
     }
 }
 
