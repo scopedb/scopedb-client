@@ -229,29 +229,59 @@ enum WireStatementStatus {
     },
 }
 
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Delivery {
-    #[default]
+#[derive(Deserialize)]
+enum InlineDelivery {
+    #[serde(rename = "inline")]
     Inline,
+}
+
+#[derive(Deserialize)]
+enum ChunkedDelivery {
+    #[serde(rename = "chunked")]
     Chunked,
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "format", rename_all = "snake_case")]
+enum JsonFormat {
+    #[serde(rename = "json")]
+    Json,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireInlineResultSet {
+    metadata: ResultSetMetadata,
+    // Servers before chunked delivery was introduced omit `delivery` and
+    // always return inline rows.
+    #[serde(default)]
+    #[expect(dead_code, reason = "validates the delivery tag when present")]
+    delivery: Option<InlineDelivery>,
+    #[expect(dead_code, reason = "validates the result format tag")]
+    format: JsonFormat,
+    rows: Vec<Vec<Option<String>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireChunkedResultSet {
+    metadata: ResultSetMetadata,
+    #[expect(dead_code, reason = "validates the delivery tag")]
+    delivery: ChunkedDelivery,
+    #[expect(dead_code, reason = "validates the result format tag")]
+    format: JsonFormat,
+    chunks: Vec<ResultSetChunk>,
+}
+
+// Mirrors the upstream delivery variants, whose `rows`/`chunks` payloads are
+// mutually exclusive. Serde's tagged representation cannot make the tag
+// optional, so the variants are told apart by their tag-valued fields; this
+// keeps `rows` and `chunks` required in their own delivery mode and lets
+// inline delivery stay optional for older servers.
+#[derive(Deserialize)]
+#[serde(untagged)]
 enum WireResultSet {
-    Json {
-        metadata: ResultSetMetadata,
-        #[serde(default)]
-        delivery: Delivery,
-        // Each delivery mode carries only one of `rows`/`chunks`; the kernel
-        // omits the other field entirely, so tolerating an explicit `null`
-        // here is defensive only and never occurs in practice.
-        #[serde(default)]
-        rows: Option<Vec<Vec<Option<String>>>>,
-        #[serde(default)]
-        chunks: Option<Vec<ResultSetChunk>>,
-    },
+    Inline(WireInlineResultSet),
+    Chunked(WireChunkedResultSet),
 }
 
 pub async fn decode_statement_response(
@@ -288,44 +318,41 @@ pub async fn decode_statement_response(
             statement_id,
             created_at,
             progress,
+            result_set: WireResultSet::Inline(WireInlineResultSet { metadata, rows, .. }),
+        } => StatementStatus::Finished(StatementStatusFinished::from_parts(
+            statement_id,
+            created_at,
+            progress,
+            StatementResultSet {
+                metadata,
+                data: ResultSetData::Json { rows },
+            },
+        )),
+        WireStatementStatus::Finished {
+            statement_id,
+            created_at,
+            progress,
             result_set:
-                WireResultSet::Json {
-                    metadata,
-                    delivery,
-                    rows,
-                    chunks,
-                },
-        } => match (delivery, rows, chunks) {
-            (Delivery::Inline, Some(rows), None) => {
-                StatementStatus::Finished(StatementStatusFinished::from_parts(
+                WireResultSet::Chunked(WireChunkedResultSet {
+                    metadata, chunks, ..
+                }),
+        } => {
+            let total = chunks
+                .iter()
+                .try_fold(0usize, |total, chunk| total.checked_add(chunk.num_rows));
+            if total != Some(metadata.num_rows) {
+                return Err(invalid("chunk row counts do not match result set metadata"));
+            }
+            return Ok(DecodedStatementResponse::PendingChunked(
+                PendingChunkedFinished {
                     statement_id,
                     created_at,
                     progress,
-                    StatementResultSet {
-                        metadata,
-                        data: ResultSetData::Json { rows },
-                    },
-                ))
-            }
-            (Delivery::Chunked, None, Some(chunks)) => {
-                let total = chunks
-                    .iter()
-                    .try_fold(0usize, |total, chunk| total.checked_add(chunk.num_rows));
-                if total != Some(metadata.num_rows) {
-                    return Err(invalid("chunk row counts do not match result set metadata"));
-                }
-                return Ok(DecodedStatementResponse::PendingChunked(
-                    PendingChunkedFinished {
-                        statement_id,
-                        created_at,
-                        progress,
-                        metadata,
-                        chunks,
-                    },
-                ));
-            }
-            _ => return Err(invalid("result set rows and chunks do not match delivery")),
-        },
+                    metadata,
+                    chunks,
+                },
+            ));
+        }
     };
     Ok(DecodedStatementResponse::Status(status))
 }

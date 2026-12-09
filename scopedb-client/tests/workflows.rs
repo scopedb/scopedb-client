@@ -420,7 +420,6 @@ async fn statement_inline_delivery_decodes_on_submit_and_poll() {
             let mut body = finished(json!(STATEMENT_ID));
             if explicit {
                 body["result_set"]["delivery"] = json!("inline");
-                body["result_set"]["chunks"] = json!(null);
             }
             let mut replies = Vec::new();
             if !immediate {
