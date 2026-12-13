@@ -4,6 +4,10 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 
 ## Unreleased
 
+### Improvements
+
+* Poll active statements in `StatementHandle::wait()` immediately after server long-polls instead of unconditionally backing off up to 1 second, while enforcing a 100 ms minimum interval when the server replies quickly.
+
 ## v0.8.0 (2026-12-09)
 
 ### Breaking Changes

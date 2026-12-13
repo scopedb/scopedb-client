@@ -1769,3 +1769,67 @@ async fn append_respects_retry_after_floor_above_max_backoff() {
         "Retry-After floor must not be clamped down to max_backoff"
     );
 }
+
+#[tokio::test]
+async fn statement_wait_skips_sleep_after_server_long_poll_and_floors_fast_replies() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let reply_gaps = Arc::new(Mutex::new(Vec::new()));
+    let last_reply = Arc::new(Mutex::new(None::<std::time::Instant>));
+    let server = Server::start({
+        let calls = Arc::clone(&calls);
+        let starts = Arc::clone(&starts);
+        let reply_gaps = Arc::clone(&reply_gaps);
+        let last_reply = Arc::clone(&last_reply);
+        move |_| {
+            let calls = Arc::clone(&calls);
+            let starts = Arc::clone(&starts);
+            let reply_gaps = Arc::clone(&reply_gaps);
+            let last_reply = Arc::clone(&last_reply);
+            async move {
+                let arrived = std::time::Instant::now();
+                starts.lock().unwrap().push(arrived);
+                if let Some(prev) = *last_reply.lock().unwrap() {
+                    reply_gaps
+                        .lock()
+                        .unwrap()
+                        .push(arrived.saturating_duration_since(prev));
+                }
+                let attempt = calls.fetch_add(1, Ordering::Relaxed);
+                let reply = match attempt {
+                    0..=1 => Reply::json(200, statement(STATEMENT_ID.into(), "running")),
+                    2..=4 => {
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        Reply::json(200, statement(STATEMENT_ID.into(), "running"))
+                    }
+                    _ => Reply::json(200, finished(STATEMENT_ID.into())),
+                };
+                *last_reply.lock().unwrap() = Some(std::time::Instant::now());
+                Some(reply)
+            }
+        }
+    })
+    .await;
+
+    let mut handle = server.client().statement_handle(STATEMENT_ID);
+    let result = handle.wait().await.unwrap();
+    assert_eq!(result.num_rows(), 2);
+    let starts = starts.lock().unwrap().clone();
+    let start_intervals: Vec<Duration> = starts
+        .windows(2)
+        .map(|pair| pair[1].saturating_duration_since(pair[0]))
+        .collect();
+    let reply_gaps = reply_gaps.lock().unwrap().clone();
+    assert_eq!(start_intervals.len(), 5);
+    for (index, interval) in start_intervals[..2].iter().enumerate() {
+        assert!(
+            *interval >= Duration::from_millis(90),
+            "expected 100ms minimum poll interval on fast reply {index}, got interval={interval:?}"
+        );
+    }
+    let long_poll_gap_total: Duration = reply_gaps[2..5].iter().copied().sum();
+    assert!(
+        long_poll_gap_total < Duration::from_millis(200),
+        "expected immediate repolls after server long-polls, got reply_gaps={reply_gaps:?}"
+    );
+}

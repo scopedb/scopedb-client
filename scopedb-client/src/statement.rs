@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cmp;
 use std::time::Duration;
+
+use tokio::time::Instant;
 
 use crate::Client;
 use crate::Error;
@@ -194,8 +195,7 @@ impl StatementHandle {
     /// [`Error::statement_details`]. Retry transient polling errors by calling
     /// `wait` again on this handle.
     pub async fn wait(&mut self) -> Result<ResultSet, Error> {
-        let mut delay = Duration::from_millis(5);
-        let max_delay = Duration::from_secs(1);
+        const MIN_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
         if !self
             .snapshot
@@ -215,6 +215,7 @@ impl StatementHandle {
         }
 
         loop {
+            let started = Instant::now();
             self.refresh()
                 .await
                 .map_err(|error| error.with_operation(ErrorOperation::WaitStatement))?;
@@ -240,9 +241,9 @@ impl StatementHandle {
                         .set_statement_id(self.statement_id.clone()));
                     }
                     StatementStatus::Pending(..) | StatementStatus::Running(..) => {
-                        tokio::time::sleep(delay).await;
-                        if delay < max_delay {
-                            delay = cmp::min(delay.saturating_mul(2), max_delay);
+                        let remaining = MIN_POLL_INTERVAL.saturating_sub(started.elapsed());
+                        if !remaining.is_zero() {
+                            tokio::time::sleep(remaining).await;
                         }
                     }
                 }
