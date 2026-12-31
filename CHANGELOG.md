@@ -7,6 +7,7 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 ### Breaking Changes
 
 * Upgrade `jiff` from `0.2` to `1.1` across public timestamp and interval APIs (`Value::Timestamp`, `Value::Interval`, and `StatementStatus::created_at()`). See [Upgrade from 0.8 to 0.9](scopedb-client/docs/migration-0.9.md#upgrade-to-jiff-1).
+* Stop enabling `serde_json/arbitrary_precision` for downstream applications. Enable it explicitly to preserve arbitrary-precision numbers in raw Catalog definitions and `Error::details()`. See [Upgrade from 0.8 to 0.9](scopedb-client/docs/migration-0.9.md#preserve-arbitrary-precision-json-numbers).
 
 ### Improvements
 

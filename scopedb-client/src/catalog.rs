@@ -254,7 +254,7 @@ impl Catalog {
         self.resource.apply(definition, options).await
     }
 
-    /// Returns a raw JSON selector that preserves unknown fields and arbitrary-precision numbers.
+    /// Returns a [raw selector](CatalogResource::raw) that preserves unknown fields.
     pub fn raw(&self) -> CatalogResource<serde_json::Value> {
         self.resource.raw()
     }
@@ -322,10 +322,9 @@ impl Catalog {
 /// Selector for reading, replacing, or deleting a catalog subtree.
 ///
 /// [`apply`](Self::apply) replaces the entire selected subtree (`PUT`), including
-/// child resources; start from [`get`](Self::get) when modifying an existing
-/// resource. Typed definitions reject unknown fields;
-/// call [`raw`](Self::raw) to read and apply [`serde_json::Value`] definitions with
-/// forward-compatible fields and arbitrary-precision numbers.
+/// child resources. Start from [`get`](Self::get) when modifying an existing
+/// resource. Typed definitions reject unknown fields. Use [`raw`](Self::raw)
+/// to retain them.
 ///
 /// Catalog mutations use [`ClientBuilder::write_timeout`](crate::ClientBuilder::write_timeout)
 /// and are never retried automatically. On failure, inspect
@@ -340,8 +339,10 @@ pub struct CatalogResource<T> {
 }
 
 impl<T> CatalogResource<T> {
-    /// Converts this selector to [`serde_json::Value`] to preserve unknown fields and
-    /// arbitrary-precision numbers.
+    /// Returns a selector that uses [`serde_json::Value`] to preserve unknown fields.
+    ///
+    /// To preserve high-precision decimals or integers outside the `i64` and `u64`
+    /// ranges across updates, enable `serde_json`'s `arbitrary_precision` feature.
     pub fn raw(&self) -> CatalogResource<serde_json::Value> {
         CatalogResource {
             client: self.client.clone(),

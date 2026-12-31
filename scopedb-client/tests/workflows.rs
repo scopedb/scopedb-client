@@ -1212,10 +1212,11 @@ async fn typed_catalog_search_indexes_round_trip_and_reject_unknown_analyzers() 
 #[tokio::test]
 async fn catalog_updates_preserve_complete_definitions_and_versions() {
     let current_version = Arc::new(AtomicUsize::new(41));
+    let future_option = json!({"enabled": true, "min": i64::MIN, "max": u64::MAX});
     let definition = json!({
         "name": "events",
         "columns": [{"name": "id", "data_type": "int"}],
-        "future_option": {"enabled": true},
+        "future_option": future_option,
     });
     let mut server = Server::start(move |request| {
         let current_version = current_version.clone();
@@ -1289,7 +1290,7 @@ async fn catalog_updates_preserve_complete_definitions_and_versions() {
         )
         .await
         .unwrap();
-    assert_eq!(applied.after.unwrap()["future_option"]["enabled"], true);
+    assert_eq!(applied.after.unwrap()["future_option"], future_option);
     let conflict = resource
         .delete(CatalogOptions {
             expected_version: Some(snapshot.version),
