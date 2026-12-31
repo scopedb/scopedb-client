@@ -1409,7 +1409,7 @@ dependencies = [
 
 [[package]]
 name = "scopedb-client"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "bytes",
  "fastrace",
