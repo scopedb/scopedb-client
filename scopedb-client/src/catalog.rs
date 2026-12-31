@@ -15,7 +15,6 @@
 use std::marker::PhantomData;
 
 use bytes::Bytes;
-use fastrace_reqwest::traceparent_headers;
 use reqwest::Method;
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
@@ -370,10 +369,7 @@ impl<T> CatalogResource<T> {
         let url = self
             .client
             .make_resource_url(&self.path.iter().map(String::as_str).collect::<Vec<_>>())?;
-        let mut request = self
-            .client
-            .request(method.clone(), url)
-            .headers(traceparent_headers());
+        let mut request = self.client.request(method.clone(), url);
         if options.dry_run {
             request = request.query(&[("dry_run", true)]);
         }

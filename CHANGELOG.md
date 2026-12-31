@@ -4,6 +4,10 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 
 ## Unreleased
 
+### Breaking Changes
+
+* Remove automatic `fastrace` statement spans and `traceparent` header injection. Applications that enabled `fastrace` can instrument calls and supply trace headers explicitly. See [Upgrade from 0.9 to 0.10](scopedb-client/docs/migration-0.10.md#trace-sdk-calls).
+
 ## v0.9.0 (2027-01-01)
 
 ### Breaking Changes

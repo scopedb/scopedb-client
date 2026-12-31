@@ -14,6 +14,7 @@
 
 // Rustdoc resolves these references before the repository-relative Markdown defaults.
 #![doc = concat!(
+    "[migration-0.10]: migration/index.html#upgrade-from-09-to-010\n",
     "[migration-0.9]: migration/index.html#upgrade-from-08-to-09\n",
     "[migration-0.8]: migration/index.html#upgrade-from-07-to-08\n",
     "[migration-0.7]: migration/index.html#upgrade-from-06-to-07\n",
@@ -31,6 +32,7 @@ pub use reqwest;
 
 #[cfg(doc)]
 #[doc = "[write-rows]: ../index.html#write-rows\n[error-handling]: crate::Error\n"]
+#[doc = "[migration-0.10]: ../migration/index.html#upgrade-from-09-to-010\n"]
 #[doc = "[migration-0.9]: ../migration/index.html#upgrade-from-08-to-09\n"]
 #[doc = "[migration-0.8]: ../migration/index.html#upgrade-from-07-to-08\n"]
 #[doc = "[migration-0.7]: ../migration/index.html#upgrade-from-06-to-07\n"]
@@ -41,6 +43,7 @@ pub use reqwest;
 pub mod http {}
 
 #[cfg(doc)]
+#[doc = "[migration-0.10]: #upgrade-from-09-to-010\n"]
 #[doc = "[migration-0.9]: #upgrade-from-08-to-09\n"]
 #[doc = "[migration-0.8]: #upgrade-from-07-to-08\n"]
 #[doc = "[migration-0.7]: #upgrade-from-06-to-07\n"]
@@ -50,6 +53,7 @@ pub mod http {}
 #[doc = "[http-statements]: ../http/index.html#statements\n"]
 #[doc = "[http-ingest]: ../http/index.html#table-ingest\n"]
 #[doc = "[http-catalog]: ../http/index.html#declarative-catalog\n"]
+#[doc = include_str!("../docs/migration-0.10.md")]
 #[doc = include_str!("../docs/migration-0.9.md")]
 #[doc = include_str!("../docs/migration-0.8.md")]
 #[doc = include_str!("../docs/migration-0.7.md")]
