@@ -329,6 +329,8 @@ impl Error {
     }
 
     /// Returns the structured server error details from the last failed response.
+    ///
+    /// Numeric precision follows the application's [`serde_json::Value`] configuration.
     pub fn details(&self) -> Option<&serde_json::Value> {
         self.diagnostics
             .as_deref()
