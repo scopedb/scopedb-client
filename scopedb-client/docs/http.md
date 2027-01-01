@@ -79,6 +79,7 @@ For a valid response, the HTTP status and `error.code` have the following corres
 | 408         | `request_timeout`       | `Timeout`           | `Failed`            | No                           |
 | 409         | `conflict`              | `Conflict`          | `Failed`            | No                           |
 | 412         | `precondition_failed`   | `ConditionNotMatch` | `Failed`            | No                           |
+| 413         | `payload_too_large`     | `InvalidInput`      | `Failed`            | No                           |
 | 429         | `too_many_requests`     | `RateLimited`       | `Failed`            | Yes, within the retry budget |
 | 500         | `internal_server_error` | `Internal`          | `Ambiguous`         | No                           |
 | 503         | `service_unavailable`   | `Unavailable`       | `Ambiguous`         | No                           |

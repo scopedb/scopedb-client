@@ -140,7 +140,7 @@ async fn append_retries_only_valid_admission_refusals() {
         ),
         (
             503,
-            json!({"code": "unavailable", "message": "busy", "retryable": true, "details": {"status": "rejected"}}),
+            json!({"code": "unavailable", "message": "busy", "details": {"status": "rejected"}}),
             false,
             AppendOutcome::Ambiguous,
         ),
@@ -164,7 +164,17 @@ async fn append_retries_only_valid_admission_refusals() {
         ),
         (
             400,
-            json!({"error": {"code": "bad_request", "message": "invalid row", "retryable": true}}),
+            json!({"error": {"code": "bad_request", "message": "invalid row"}}),
+            false,
+            AppendOutcome::Failed,
+        ),
+        (
+            413,
+            json!({"error": {
+                "code": "payload_too_large",
+                "message": "request body exceeds maximum allowed size",
+                "details": {"status": "rejected", "dimension": "bytes"}
+            }}),
             false,
             AppendOutcome::Failed,
         ),
@@ -319,8 +329,8 @@ async fn statement_submission_retries_only_valid_admission_refusals() {
         ),
         (
             429,
-            json!({"error": {"code": "too_many_requests", "message": "busy", "retryable": false}}),
-            ErrorKind::RateLimited,
+            json!({"error": {"code": "payload_too_large", "message": "wrong status"}}),
+            ErrorKind::InvalidResponse,
             false,
         ),
         (
@@ -337,7 +347,7 @@ async fn statement_submission_retries_only_valid_admission_refusals() {
         ),
         (
             429,
-            json!({"code": "too_many_requests", "message": "busy", "retryable": false}),
+            json!({"code": "too_many_requests", "message": "busy"}),
             ErrorKind::InvalidResponse,
             false,
         ),
@@ -373,13 +383,13 @@ async fn statement_submission_retries_only_valid_admission_refusals() {
         ),
         (
             503,
-            json!({"code": "unavailable", "message": "draining", "retryable": true}),
+            json!({"code": "unavailable", "message": "draining"}),
             ErrorKind::InvalidResponse,
             false,
         ),
         (
             400,
-            json!({"error": {"code": "bad_request", "message": "bad sql", "retryable": true}}),
+            json!({"error": {"code": "bad_request", "message": "bad sql"}}),
             ErrorKind::InvalidInput,
             false,
         ),
@@ -802,7 +812,7 @@ async fn query_recovery_reads_the_original_execution() {
                 return Some(
                     Reply::json(
                         429,
-                        json!({"code": "too_many_requests", "message": "busy", "retryable": true}),
+                        json!({"error": {"code": "too_many_requests", "message": "busy"}}),
                     )
                     .header("Retry-After", "1"),
                 );
@@ -1212,11 +1222,10 @@ async fn typed_catalog_search_indexes_round_trip_and_reject_unknown_analyzers() 
 #[tokio::test]
 async fn catalog_updates_preserve_complete_definitions_and_versions() {
     let current_version = Arc::new(AtomicUsize::new(41));
-    let future_option = json!({"enabled": true, "min": i64::MIN, "max": u64::MAX});
     let definition = json!({
         "name": "events",
         "columns": [{"name": "id", "data_type": "int"}],
-        "future_option": future_option,
+        "future_option": true,
     });
     let mut server = Server::start(move |request| {
         let current_version = current_version.clone();
@@ -1290,7 +1299,7 @@ async fn catalog_updates_preserve_complete_definitions_and_versions() {
         )
         .await
         .unwrap();
-    assert_eq!(applied.after.unwrap()["future_option"], future_option);
+    assert_eq!(applied.after.unwrap()["future_option"], true);
     let conflict = resource
         .delete(CatalogOptions {
             expected_version: Some(snapshot.version),

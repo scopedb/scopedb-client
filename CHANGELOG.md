@@ -4,6 +4,14 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 
 ## Unreleased
 
+### Bug Fixes
+
+* Classify HTTP 413 `payload_too_large` as a rejected append. Reduce the batch size before resubmitting.
+
+### Improvements
+
+* Base retry decisions on the operation, HTTP status, and validated error code. Ignore the undocumented `retryable` response field and keep honoring `Retry-After`.
+
 ## v0.9.0 (2027-01-01)
 
 ### Breaking Changes
