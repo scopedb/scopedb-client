@@ -262,7 +262,6 @@ struct ErrorDiagnostics {
     http_status: Option<StatusCode>,
     request_id: Option<String>,
     retry_after: Option<Duration>,
-    server_retryable: Option<bool>,
     context: Vec<(&'static str, String)>,
 }
 
@@ -739,13 +738,6 @@ impl Error {
     pub(crate) fn set_retry_after(mut self, delay: Duration) -> Self {
         self.diagnostics_mut().retry_after = Some(delay);
         self
-    }
-    pub(crate) fn set_server_retryable(mut self, retryable: Option<bool>) -> Self {
-        self.diagnostics_mut().server_retryable = retryable;
-        self
-    }
-    pub(crate) fn server_retryable(&self) -> Option<bool> {
-        self.diagnostics.as_deref().and_then(|d| d.server_retryable)
     }
     pub(crate) fn set_api_error(
         mut self,
