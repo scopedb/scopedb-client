@@ -4,6 +4,8 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 
 ## Unreleased
 
+## v0.9.1 (2027-01-02)
+
 ### Bug Fixes
 
 * Classify HTTP 413 `payload_too_large` as a rejected append. Reduce the batch size before resubmitting.
