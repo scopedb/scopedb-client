@@ -4,6 +4,10 @@ All significant changes to the ScopeDB Rust SDK are documented in this file.
 
 ## Unreleased
 
+### Improvements
+
+* Remove the SDK's dependency on `fastrace` and `fastrace-reqwest`. Applications that enabled `fastrace/enable` must create their own statement spans and supply `traceparent` explicitly to preserve tracing.
+
 ## v0.9.1 (2027-01-02)
 
 ### Bug Fixes

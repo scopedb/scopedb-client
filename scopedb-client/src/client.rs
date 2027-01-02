@@ -15,7 +15,6 @@
 use std::fmt;
 use std::time::Duration;
 
-use fastrace_reqwest::traceparent_headers;
 use reqwest::IntoUrl;
 use reqwest::Method;
 use reqwest::StatusCode;
@@ -330,7 +329,6 @@ impl Client {
             })?;
         let request = self
             .request(Method::POST, url)
-            .headers(traceparent_headers())
             .header(reqwest::header::CONTENT_TYPE, "application/x-ndjson")
             .header(reqwest::header::CONTENT_ENCODING, JSON_CONTENT_ENCODING)
             .body(body);
@@ -385,57 +383,45 @@ impl Client {
 }
 
 impl Client {
-    #[fastrace::trace]
     pub(crate) async fn submit_statement(
         &self,
         request: StatementRequest,
     ) -> Result<DecodedStatementResponse, Error> {
         let url = self.make_url("v1/statements")?;
-        let response = self
-            .post_json(url, &request)?
-            .headers(traceparent_headers())
-            .send()
-            .await
-            .map_err(|err| {
-                Error::new(
-                    if err.is_timeout() {
-                        ErrorKind::Timeout
-                    } else {
-                        ErrorKind::Unavailable
-                    },
-                    ErrorOperation::SubmitStatement,
-                    "failed to submit statement",
-                )
-                .set_source(err)
-            })?;
+        let response = self.post_json(url, &request)?.send().await.map_err(|err| {
+            Error::new(
+                if err.is_timeout() {
+                    ErrorKind::Timeout
+                } else {
+                    ErrorKind::Unavailable
+                },
+                ErrorOperation::SubmitStatement,
+                "failed to submit statement",
+            )
+            .set_source(err)
+        })?;
         decode_statement_response(response, ErrorOperation::SubmitStatement, None).await
     }
 
-    #[fastrace::trace]
     pub(crate) async fn fetch_statement(
         &self,
         statement_id: &str,
     ) -> Result<StatementStatus, Error> {
         let path = format!("v1/statements/{statement_id}");
         let url = self.make_url(&path)?;
-        let response = self
-            .request(Method::GET, url)
-            .headers(traceparent_headers())
-            .send()
-            .await
-            .map_err(|err| {
-                Error::new(
-                    if err.is_timeout() {
-                        ErrorKind::Timeout
-                    } else {
-                        ErrorKind::Unavailable
-                    },
-                    ErrorOperation::RefreshStatement,
-                    format!("failed to fetch statement: {statement_id}"),
-                )
-                .set_source(err)
-                .with_transient_failure(true)
-            })?;
+        let response = self.request(Method::GET, url).send().await.map_err(|err| {
+            Error::new(
+                if err.is_timeout() {
+                    ErrorKind::Timeout
+                } else {
+                    ErrorKind::Unavailable
+                },
+                ErrorOperation::RefreshStatement,
+                format!("failed to fetch statement: {statement_id}"),
+            )
+            .set_source(err)
+            .with_transient_failure(true)
+        })?;
         match decode_statement_response(
             response,
             ErrorOperation::RefreshStatement,
@@ -489,28 +475,22 @@ impl Client {
         let url = self.make_url(&format!(
             "v1/statements/{statement_id}/chunks/{chunk_index}"
         ))?;
-        let response = self
-            .request(Method::GET, url)
-            .headers(traceparent_headers())
-            .send()
-            .await
-            .map_err(|err| {
-                Error::new(
-                    if err.is_timeout() {
-                        ErrorKind::Timeout
-                    } else {
-                        ErrorKind::Unavailable
-                    },
-                    ErrorOperation::RefreshStatement,
-                    format!("failed to fetch statement {statement_id} chunk {chunk_index}"),
-                )
-                .set_source(err)
-                .with_transient_failure(true)
-            })?;
+        let response = self.request(Method::GET, url).send().await.map_err(|err| {
+            Error::new(
+                if err.is_timeout() {
+                    ErrorKind::Timeout
+                } else {
+                    ErrorKind::Unavailable
+                },
+                ErrorOperation::RefreshStatement,
+                format!("failed to fetch statement {statement_id} chunk {chunk_index}"),
+            )
+            .set_source(err)
+            .with_transient_failure(true)
+        })?;
         decode_statement_chunk_response(response, chunk_index, expected_rows, expected_cols).await
     }
 
-    #[fastrace::trace]
     pub(crate) async fn cancel_statement(
         &self,
         statement_id: &str,
@@ -519,7 +499,6 @@ impl Client {
         let url = self.make_url(&path)?;
         let response = self
             .request(Method::POST, url)
-            .headers(traceparent_headers())
             .send()
             .await
             .map_err(|err| {
