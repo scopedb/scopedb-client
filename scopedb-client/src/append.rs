@@ -241,7 +241,7 @@ pub async fn append_batch(
 }
 
 fn append_retryable(error: &Error, retry_ambiguous: bool) -> bool {
-    if error.write_details().is_some() || error.server_retryable() == Some(false) {
+    if error.write_details().is_some() {
         return false;
     }
     match error.append_details().map(|details| details.status) {

@@ -83,7 +83,6 @@ pub fn decode_append_error(status: StatusCode, headers: &HeaderMap, payload: &[u
         code: String,
         message: String,
         details: Option<serde_json::Value>,
-        retryable: Option<bool>,
     }
 
     let decoded = serde_json::from_slice::<serde_json::Value>(payload).and_then(|envelope| {
@@ -133,11 +132,8 @@ pub fn decode_append_error(status: StatusCode, headers: &HeaderMap, payload: &[u
     let mut error = apply_response_metadata(
         Error::new(kind, ErrorOperation::Append, body.message)
             .set_api_error(Some(body.code), body.details)
-            .set_server_retryable(body.retryable)
             .with_transient_failure(
-                valid
-                    && body.retryable != Some(false)
-                    && (status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()),
+                valid && (status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()),
             )
             .set_append_details(details),
         status,
@@ -162,11 +158,13 @@ fn valid_http_error_code(code: &str, status: StatusCode) -> bool {
         "request_timeout" => 408,
         "conflict" => 409,
         "precondition_failed" => 412,
+        "payload_too_large" => 413,
         "too_many_requests" => 429,
         "internal_server_error" => 500,
         "service_unavailable" => 503,
-        "statement_timeout" | "invalid_request" | "payload_too_large" | "timeout"
-        | "unavailable" | "internal_error" => return false,
+        "statement_timeout" | "invalid_request" | "timeout" | "unavailable" | "internal_error" => {
+            return false;
+        }
         _ => return true,
     };
     status.as_u16() == expected
@@ -447,9 +445,7 @@ pub fn decode_http_error(
         .message
         .unwrap_or_else(|| String::from_utf8_lossy(payload).into_owned());
     let mut error = apply_response_metadata(
-        Error::new(kind, operation, message)
-            .set_server_retryable(parsed.retryable)
-            .set_api_error(parsed.code, parsed.details),
+        Error::new(kind, operation, message).set_api_error(parsed.code, parsed.details),
         status,
         headers,
     );
@@ -460,12 +456,10 @@ pub fn decode_http_error(
         error = error.with_context("response", "inconsistent HTTP status and error code");
     }
     let retryable = valid
-        && parsed.retryable.unwrap_or_else(|| {
-            matches!(
-                status,
-                StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
-            ) || status.is_server_error()
-        });
+        && (matches!(
+            status,
+            StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+        ) || status.is_server_error());
     error.with_transient_failure(retryable)
 }
 
@@ -475,7 +469,6 @@ struct ParsedErrorPayload {
     details: Option<serde_json::Value>,
     message: Option<String>,
     request_id: Option<String>,
-    retryable: Option<bool>,
 }
 
 fn parse_error_payload(payload: &[u8]) -> Option<ParsedErrorPayload> {
@@ -496,7 +489,6 @@ fn parse_error_payload(payload: &[u8]) -> Option<ParsedErrorPayload> {
             .get("request_id")
             .and_then(serde_json::Value::as_str)
             .map(str::to_string),
-        retryable: body.get("retryable").and_then(serde_json::Value::as_bool),
     })
 }
 
